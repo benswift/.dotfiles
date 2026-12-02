@@ -30,7 +30,7 @@ path=(~/.dotfiles/bin ~/.dotfiles/private/bin(N) ~/.local/bin ~/.cargo/bin $path
 path+=(~/.local/share/mise/shims)
 
 export RUBY_YJIT_ENABLE=true
-export EDITOR="hx"
+export EDITOR="ms"
 export EXT_MIDI_OUT_DEVICE_NAME="Maschine 2 Virtual Input"
 # Rex draws kitty graphics but isn't on Claude Code's terminal allowlist; the
 # image-preview@ben plugin needs this to draw images under Read calls.

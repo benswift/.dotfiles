@@ -30,7 +30,7 @@ setopt HIST_IGNORE_DUPS
 setopt HIST_IGNORE_SPACE
 
 alias y="yazi"
-alias h="hx ."
+alias h="ms ."
 alias ay="claude --dangerously-skip-permissions"
 alias aym="claude --dangerously-skip-permissions --effort max"
 alias ayr="claude --dangerously-skip-permissions --remote-control"
@@ -63,7 +63,7 @@ note() {
     local body="" added
     [[ -t 0 ]] || body="$(cat)"
     added="$(printf '%s' "$body" | wiz add anu note -json -title "$*" | jq -r '.paths[0]')" || return
-    [[ -n "$body" ]] && echo "$added" || "${EDITOR:-hx}" "$(wiz path "anu:$added")"
+    [[ -n "$body" ]] && echo "$added" || "${EDITOR:-ms}" "$(wiz path "anu:$added")"
 }
 alias latest='wiz query anu "path.startsWith(\"notes/\")" | tail -10'
 # Copy a vault file's full path: `vpath ben:notes/2026-10-29-x.md`.

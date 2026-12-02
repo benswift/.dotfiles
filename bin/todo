@@ -11,7 +11,7 @@
   todo block <n>...     mark blocked; `unblock` reopens
   todo prio <n>...      tag priority; `unprio` untags
   todo rm <n>...        delete
-  todo e <n|ref>...     open in $VISUAL, else $EDITOR, else hx (or `todo edit`)
+  todo e <n|ref>...     open in $VISUAL, else $EDITOR, else ms (or `todo edit`)
   todo <words...>       a new anu task titled from the words, no quoting
 
 The numbers are the rows of the last listing, remembered in
@@ -327,7 +327,7 @@ def remove(numbers: list[str]) -> int:
 
 
 def open_in_editor(paths: list[str]) -> NoReturn:
-    editor = shlex.split(os.environ.get("VISUAL") or os.environ.get("EDITOR") or "hx")
+    editor = shlex.split(os.environ.get("VISUAL") or os.environ.get("EDITOR") or "ms")
     os.execvp(editor[0], [*editor, *paths])
 
 

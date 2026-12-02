@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# hx-rex --- open files in helix in a new Rex pane, split to the right of the
+# ms-rex --- open files in mitos in a new Rex pane, split to the right of the
 # pane this runs in (REX_BLOCK), on whichever server that pane lives on. The
-# pane closes when helix exits.
+# pane closes when mitos exits.
 #
-# Usage: hx-rex FILE[:LINE[:COL]]...
+# Usage: ms-rex FILE[:LINE[:COL]]...
 set -euo pipefail
 
 if [[ $# -eq 0 || "$1" == -h || "$1" == --help ]]; then
@@ -12,20 +12,17 @@ if [[ $# -eq 0 || "$1" == -h || "$1" == --help ]]; then
 fi
 
 [[ -n "${REX_BLOCK:-}" ]] || {
-    echo "hx-rex: not in a Rex terminal (REX_BLOCK unset)" >&2
+    echo "ms-rex: not in a Rex terminal (REX_BLOCK unset)" >&2
     exit 1
 }
 
-# helix is a source build in ~/.local/bin (see bin/helix-build), which the
-# login environment Rex runs the command in may not have on PATH.
-if [[ -x "$HOME/.local/bin/hx" ]]; then
-    hx="$HOME/.local/bin/hx"
-else
-    hx="$(command -v hx)" || {
-        echo "hx-rex: no hx found --- run helix-build" >&2
-        exit 1
-    }
-fi
+# mise installs ms, and the login environment Rex runs the command in may not
+# have mise's shims on PATH, so pass the shim's absolute path.
+ms="$(command -v ms)" || ms="$HOME/.local/share/mise/shims/ms"
+[[ -x "$ms" ]] || {
+    echo "ms-rex: no ms found --- run mise install" >&2
+    exit 1
+}
 
 abspath() { printf '%s\n' "$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")"; }
 
@@ -36,4 +33,4 @@ label="$(basename "${paths[0]}")"
 # A block ID also names the session that holds it, and Rex sets REX_SESSION
 # only in some panes.
 rex split -s "${REX_SESSION:-$REX_BLOCK}" -b "$REX_BLOCK" --split=right \
-    -c "$PWD" --label "${label%%:*}" -- "$hx" "${paths[@]}"
+    -c "$PWD" --label "${label%%:*}" -- "$ms" "${paths[@]}"

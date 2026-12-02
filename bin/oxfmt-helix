@@ -15,7 +15,7 @@
 # nor $HOME, so the config path can't be templated in languages.toml. This
 # wrapper is the shell layer that expands $HOME (/Users/ben on macOS,
 # /home/ben on Linux). Referenced as the markdown/mdx/toml formatter in
-# ~/.config/helix/languages.toml, and by bin/claude-format.
+# mitos/languages.toml (which helix reads too), and by bin/claude-format.
 #
 # MDX carries three failure modes, all of them prettier's markdown printer and
 # all reproduced by oxfmt (prettier/prettier#6274, #13586 --- the workaround

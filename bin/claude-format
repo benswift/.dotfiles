@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # claude-format --- Claude Code PostToolUse hook (Write|Edit): format the
-# edited file with the same formatter invocations Helix uses on save, so
-# Claude and Helix never leave formatting-only git diffs behind.
+# edited file with the same formatter invocations the editor (mitos, or helix,
+# which reads the same languages.toml) uses on save, so Claude and the editor
+# never leave formatting-only git diffs behind.
 #
-# Keep the dispatch table in sync with ~/.dotfiles/helix/languages.toml ---
+# Keep the dispatch table in sync with ~/.dotfiles/mitos/languages.toml ---
 # same commands, same args, same exclusions.
 #
 # Reads the hook JSON payload on stdin and extracts the file path.
@@ -107,21 +108,23 @@ fmt_ruff() { fmt ruff format --force-exclude --stdin-filename "$f" -; }
 fmt_oxfmt_code() { fmt oxfmt-project "$f"; }
 
 # A project can turn a language's format-on-save off in its own
-# .helix/languages.toml (`auto-format = false`), e.g. a co-author's repo whose
-# files must not be reflowed. Helix honours that, so the hook must too. Only the
-# nearest .helix/ counts, as Helix uses the nearest one as its workspace.
-helix_autoformat_off() {
-    local dir
+# .mitos/languages.toml or .helix/languages.toml (`auto-format = false`), e.g.
+# a co-author's repo whose files must not be reflowed. The editors honour that,
+# so the hook must too. Only the nearest such directory counts, as the editors
+# use the nearest one as their workspace.
+editor_autoformat_off() {
+    local dir file
     dir="$(dirname "$f")"
     while [[ "$dir" != "/" ]]; do
-        if [[ -f "$dir/.helix/languages.toml" ]]; then
+        for file in "$dir/.mitos/languages.toml" "$dir/.helix/languages.toml"; do
+            [[ -f "$file" ]] || continue
             python3 -I -c '
 import sys, tomllib
 langs = tomllib.load(open(sys.argv[1], "rb")).get("language", [])
 sys.exit(0 if any(l.get("name") == sys.argv[2] and l.get("auto-format") is False for l in langs) else 1)
-' "$dir/.helix/languages.toml" "$1"
+' "$file" "$1"
             return
-        fi
+        done
         dir="$(dirname "$dir")"
     done
     return 1
@@ -132,7 +135,7 @@ case "$f" in
 *.md | *.markdown | *.deck.svx) fmt oxfmt-helix --stdin-filepath file.md "$f" ;;
 *.mdx) fmt oxfmt-helix --stdin-filepath file.mdx "$f" ;;
 *.typ) fmt typstyle --wrap-text ;;
-*.tex) helix_autoformat_off latex || fmt tex-fmt --stdin ;;
+*.tex) editor_autoformat_off latex || fmt tex-fmt --stdin ;;
 *.toml) fmt oxfmt-helix --stdin-filepath file.toml "$f" ;;
 *.astro | *.ts | *.tsx | *.mts | *.cts | *.js | *.jsx | *.mjs | *.cjs) fmt_oxfmt_code ;;
 *.py) fmt_ruff ;;

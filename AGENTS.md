@@ -49,10 +49,10 @@ header), `lib/` (bash helpers), `tests/` (uv single-file tests, run directly:
 `./tests/test_helix.py`), `backlog/` (Backlog.md tasks), `oxfmtrc.json` (shared
 markdown/TOML format config).
 
-Editor and multiplexer config: `helix/`, `ghostty/`, `rex/` (weddle runs the Rex
-server from `systemd/user/rex.service` with the binary from `bin/rex-install`;
-daysy's Rex.app connects to it). AI agents: `claude/`, `codex/`, `antigravity/`,
-`agent-run/`.
+Editor and multiplexer config: `mitos/`, `helix/`, `ghostty/`, `rex/` (weddle
+runs the Rex server from `systemd/user/rex.service` with the binary from
+`bin/rex-install`; daysy's Rex.app connects to it). AI agents: `claude/`,
+`codex/`, `antigravity/`, `agent-run/`.
 
 ### Private overlay
 
@@ -125,13 +125,24 @@ Avoid `cargo install` for anything available via mise or brew --- it compiles
 from source. Pick one method per tool and stick to it, so `dotfiles doctor` can
 verify it.
 
-## Editor (helix)
+## Editor (mitos)
 
-Upstream has tagged no release since 25.07.1, so `bin/helix-build` compiles
-helix from the commit in `helix/pinned-rev` and installs `hx` into
-`~/.local/bin`. **Don't put helix back in mise** --- `mise activate` puts its
-bin dir ahead of `~/.local/bin`, so a mise-managed copy silently shadows the
-source build.
+The editor is mitos (`ms`, `$EDITOR`), a helix fork, installed by mise at a
+pinned release. It renames settings and commands between releases without
+keeping the old names, so read its changelog before bumping the pin, then run
+`tests/test_mitos.py`. `mitos/config.toml` is mitos-only; `mitos/languages.toml`
+and `mitos/runtime/queries/` are shared with helix (`helix/` links to them), so
+keep them valid for both. After changing a `[[grammar]]` entry or bumping mitos,
+run `bin/mitos-grammars`; **never run `ms --grammar build` bare**, which
+rebuilds all ~300 grammars over the release's own.
+
+### Helix (fallback)
+
+Helix stays installed as a fallback. Upstream has tagged no release since
+25.07.1, so `bin/helix-build` compiles helix from the commit in
+`helix/pinned-rev` and installs `hx` into `~/.local/bin`. **Don't put helix back
+in mise** --- `mise activate` puts its bin dir ahead of `~/.local/bin`, so a
+mise-managed copy silently shadows the source build.
 
 The script's header covers the mechanism and its usage (`--update` moves the
 pin; commit `helix/pinned-rev` so the other machines follow). **Never run
@@ -141,8 +152,8 @@ pin; commit `helix/pinned-rev` so the other machines follow). **Never run
 ## Formatting
 
 `bin/claude-format` is a `Write|Edit` hook running the same per-type formatters
-Helix runs on save (dispatch table in the script; mirrors
-`helix/languages.toml`). Keep the two in sync.
+the editor runs on save (dispatch table in the script; mirrors
+`mitos/languages.toml`). Keep the two in sync.
 
 ## Utilities (`bin/`)
 
