@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# mitos-grammars --- fetch and build the tree-sitter grammars that
+# mitos/languages.toml adds ([[grammar]] entries: extempore, mutt-compose,
+# muttrc). The release mise installs already carries every bundled grammar.
+#
+# `ms --grammar build` with no `use-grammars` key rebuilds all ~300, and the
+# copies it writes to ~/.local/share/mitos/runtime/grammars outrank the
+# release's own. languages.toml can't carry the key itself, because helix
+# reads the same file (helix/languages.toml links to it) and its build would
+# then compile only these. So this runs ms against a throwaway config dir
+# (MITOS_CONFIG_DIR) holding the file with `use-grammars = { only = [...] }`
+# prepended; built grammars still land in the real data dir. Already-built
+# grammars at the pinned rev are left alone, so a rerun costs nothing.
+#
+# Run after changing a [[grammar]] entry or bumping mitos in mise/config.toml;
+# `dotfiles update` runs it too.
+#
+# Usage: mitos-grammars [--check]   (--check: report only; non-zero if one is missing)
+set -euo pipefail
+
+check=false
+case "${1:-}" in
+-h | --help)
+    sed -n 's/^# \{0,1\}Usage: /Usage: /p' "$0"
+    exit 0
+    ;;
+--check) check=true ;;
+esac
+
+languages="$(cd "$(dirname "$0")/.." && pwd)/mitos/languages.toml"
+
+mapfile -t names < <(awk '
+    /^\[\[grammar\]\]/ { g = 1; next }
+    /^\[/ { g = 0 }
+    g && /^name *=/ { sub(/^name *= *"/, ""); sub(/".*/, ""); print }
+' "$languages")
+((${#names[@]})) || {
+    echo "mitos-grammars: no [[grammar]] entries in $languages" >&2
+    exit 1
+}
+
+if $check; then
+    # mitos keeps user grammars in the XDG data dir on macOS as well.
+    dir="${XDG_DATA_HOME:-$HOME/.local/share}/mitos/runtime/grammars"
+    ext=so
+    [[ "$(uname)" == Darwin ]] && ext=dylib
+    missing=()
+    for name in "${names[@]}"; do
+        [[ -f "$dir/$name.$ext" ]] || missing+=("$name")
+    done
+    ((${#missing[@]} == 0)) || {
+        echo "mitos grammars not built: ${missing[*]} --- run mitos-grammars" >&2
+        exit 1
+    }
+    exit 0
+fi
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+{
+    printf 'use-grammars = { only = ['
+    printf '"%s", ' "${names[@]}"
+    printf '] }\n'
+    cat "$languages"
+} >"$tmp/languages.toml"
+
+MITOS_CONFIG_DIR="$tmp" ms --grammar fetch
+MITOS_CONFIG_DIR="$tmp" ms --grammar build

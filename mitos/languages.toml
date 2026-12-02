@@ -1,0 +1,257 @@
+[[language]]
+name = "python"
+language-servers = ["ruff", "ty"]
+auto-format = true
+
+[language-server.ruff]
+command = "ruff"
+args = ["server"]
+
+[language-server.ty]
+command = "ty"
+args = ["server"]
+
+[[language]]
+name = "elixir"
+language-servers = ["expert"]
+auto-format = true
+
+[[language]]
+name = "heex"
+language-servers = ["expert"]
+auto-format = true
+
+# --stdio is not the default: a bare `expert` prints its help and exits, which
+# the editor reports only as a language server that keeps dying.
+[language-server.expert]
+command = "expert"
+args = ["--stdio"]
+
+# harper-ls: grammar checker for prose (disabled by default---too noisy)
+# to enable, add "harper-ls" to language-servers below and uncomment:
+# [language-server.harper-ls]
+# command = "harper-ls"
+# args = ["--stdio"]
+# [language-server.harper-ls.config.harper-ls]
+# dialect = "Australian"
+
+# astromotion decks: formatted like any other MDX --- oxfmt-helix carries the
+# three guards that make a deck safe to reflow (see its header), including the
+# one that matters most here: two adjacent `{/* _class: … */}` / `{/* _id: … */}`
+# comments must not be folded onto one line, or astromotion stops matching them
+# and the slide silently loses its class and id.
+#
+# This language exists for the highlight queries, not for a different formatter.
+# Covers both parent decks (`*.deck.mdx`, routed by astromotion) and partials
+# (`*.mdx` files under any `decks/` subtree, included via `@include`).
+# Highlighting/injections inherit from markdown via
+# mitos/runtime/queries/astromotion-deck/
+[[language]]
+name = "astromotion-deck"
+scope = "source.markdown"
+grammar = "markdown"
+language-servers = ["marksman"]
+file-types = [{ glob = "*.deck.mdx" }, { glob = "**/decks/**/*.mdx" }]
+auto-format = true
+formatter = { command = "oxfmt-helix", args = [
+  "--stdin-filepath",
+  "file.mdx",
+  "%{file_path_absolute}",
+] }
+
+# Backlog.md task files: skip auto-format because the `backlog` CLI owns their
+# serialisation --- it writes single-quoted YAML dates and unwrapped prose, so
+# formatting one reflows the whole file and rewrites the quoting, turning a
+# one-line edit into a 30-line diff the CLI will churn back. Every repo using
+# Backlog.md already excludes `backlog/` in its .oxfmtrc.json, so this only
+# teaches Helix what `pnpm format` and the claude-format hook already know.
+# Highlighting/injections inherit from markdown via
+# mitos/runtime/queries/backlog-task/
+[[language]]
+name = "backlog-task"
+scope = "source.markdown"
+grammar = "markdown"
+language-servers = ["marksman"]
+file-types = [{ glob = "**/backlog/**/*.md" }]
+auto-format = false
+
+# wiz vault records: markdown plus `wiz lsp`, which checks a record as it's
+# typed and completes fields, their values and [[links]]. It's listed first so
+# its goto-definition and hover win over marksman's, which don't know vault
+# paths. Highlighting/injections inherit from markdown via
+# mitos/runtime/queries/wiz-record/
+[[language]]
+name = "wiz-record"
+scope = "source.markdown"
+grammar = "markdown"
+language-servers = ["wiz", "marksman"]
+file-types = [{ glob = "**/vaults/wiz-*/**/*.md" }]
+auto-format = true
+formatter = { command = "oxfmt-helix", args = [
+  "--stdin-filepath",
+  "file.md",
+  "%{file_path_absolute}",
+] }
+
+[language-server.wiz]
+command = "wiz"
+args = ["lsp"]
+
+# mdx: separate from markdown so oxfmt sees the .mdx extension via the
+# synthetic --stdin-filepath and uses its MDX parser. Without this, oxfmt
+# treats MDX expression containers as markdown emphasis and mangles
+# single-line MDX comments like `{/* _class: hero */}`.
+# Highlighting/injections inherit from markdown via
+# mitos/runtime/queries/mdx/ --- a language with no query directory of its
+# own gets *no* highlighting at all, whatever grammar it names
+# (`ms --health mdx` reports it).
+[[language]]
+name = "mdx"
+scope = "source.markdown"
+grammar = "markdown"
+language-servers = ["marksman"]
+auto-format = true
+file-types = ["mdx"]
+formatter = { command = "oxfmt-helix", args = [
+  "--stdin-filepath",
+  "file.mdx",
+  "%{file_path_absolute}",
+] }
+
+[[language]]
+name = "markdown"
+language-servers = ["marksman"]
+auto-format = true
+file-types = [
+  "md",
+  "markdown",
+  "mkd",
+  "mkdn",
+  "mdwn",
+  "mdown",
+  "markdn",
+  "mdtxt",
+  "mdtext",
+  "workbook",
+  { glob = "PULLREQ_EDITMSG" },
+  { glob = "*.deck.svx" },
+]
+formatter = { command = "oxfmt-helix", args = [
+  "--stdin-filepath",
+  "file.md",
+  "%{file_path_absolute}",
+] }
+
+# bash also covers sh and zsh files: shfmt picks the dialect from the
+# extension or shebang of the path it is given.
+[[language]]
+name = "bash"
+auto-format = true
+formatter = { command = "shfmt", args = [
+  "-i",
+  "4",
+  "--filename",
+  "%{file_path_absolute}",
+] }
+
+[[language]]
+name = "latex"
+auto-format = true
+formatter = { command = "tex-fmt", args = ["--stdin"] }
+
+[[language]]
+name = "typst"
+auto-format = true
+formatter = { command = "typstyle", args = ["--wrap-text"] }
+
+[[language]]
+name = "toml"
+auto-format = true
+formatter = { command = "oxfmt-helix", args = [
+  "--stdin-filepath",
+  "file.toml",
+  "%{file_path_absolute}",
+] }
+
+# astro, typescript and javascript: the project's own oxfmt, through
+# bin/oxfmt-project, not oxfmt-helix --- the dotfiles config is tuned for
+# prose, and code takes the project's .oxfmtrc.json or oxfmt's defaults (100
+# columns). oxfmt formats .astro only with packages from the project
+# (its `astro` option in .oxfmtrc.json), which a global oxfmt can't load; the
+# wrapper finds the project's binary, falls back to the global one, and passes
+# the buffer through if neither works. bin/claude-format calls the same
+# wrapper.
+#
+# Formatter paths are %{file_path_absolute}, never %{buffer_name}: helix runs
+# a formatter from the document's directory, but %{buffer_name} is relative to
+# helix's own cwd, so from anywhere but the project root it names a file that
+# doesn't exist.
+[[language]]
+name = "astro"
+auto-format = true
+formatter = { command = "oxfmt-project", args = ["%{file_path_absolute}"] }
+
+[[language]]
+name = "typescript"
+auto-format = true
+formatter = { command = "oxfmt-project", args = ["%{file_path_absolute}"] }
+
+[[language]]
+name = "tsx"
+auto-format = true
+formatter = { command = "oxfmt-project", args = ["%{file_path_absolute}"] }
+
+[[language]]
+name = "javascript"
+auto-format = true
+formatter = { command = "oxfmt-project", args = ["%{file_path_absolute}"] }
+
+[[language]]
+name = "jsx"
+auto-format = true
+formatter = { command = "oxfmt-project", args = ["%{file_path_absolute}"] }
+
+[language-server.mutt-compose-lsp]
+command = "mutt-compose-lsp"
+
+[[language]]
+name = "mutt-compose"
+scope = "text.mutt-compose"
+language-servers = ["mutt-compose-lsp"]
+file-types = [{ glob = "neomutt-*" }]
+text-width = 72
+soft-wrap.enable = true
+
+[[language]]
+name = "muttrc"
+scope = "source.muttrc"
+file-types = ["muttrc", { glob = "*muttrc" }]
+
+[language-server.extempore]
+command = "extempore"
+args = ["lsp"]
+
+[[language]]
+name = "extempore"
+scope = "source.extempore"
+file-types = ["xtm"]
+comment-token = ";"
+block-comment-tokens = { start = "#|", end = "|#" }
+indent = { tab-width = 2, unit = "  " }
+language-servers = ["extempore"]
+formatter = { command = "extempore", args = ["fmt"] }
+auto-format = true
+
+[[grammar]]
+name = "extempore"
+source = { git = "https://github.com/extemporelang/tree-sitter-extempore", rev = "b5fe5230092a4bf65eb2d37a2d75507d3cf2e320" }
+
+[[grammar]]
+name = "mutt-compose"
+source = { git = "https://github.com/benswift/tree-sitter-mutt-compose", rev = "c0558cc601b8407fe84907f230a7595fdece1836" }
+
+# The upstream 0.1.4 tag omits generated src/parser.c, which Helix requires;
+# this is the first main-branch commit after that release carrying it.
+[[grammar]]
+name = "muttrc"
+source = { git = "https://github.com/neomutt/tree-sitter-muttrc", rev = "da8af7ba87b1bbe6d9e1606dfdc5eceb0fccc2dc" }

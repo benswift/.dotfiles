@@ -104,6 +104,15 @@ install_mise_tools() {
     mise install --yes
 }
 
+install_mitos_grammars() {
+    info "Building mitos's custom grammars..."
+    eval "$(mise activate bash)"
+    # mise installs mitos itself; this builds the grammars mitos/languages.toml
+    # adds, which the release doesn't carry.
+    "$DOTFILES_DIR/bin/mitos-grammars" ||
+        warn "mitos grammar build failed --- run 'mitos-grammars' once the machine is set up"
+}
+
 install_helix() {
     info "Building helix from source..."
     eval "$(mise activate bash)"
@@ -212,6 +221,7 @@ main() {
     clone_private
     setup_symlinks
     install_mise_tools
+    install_mitos_grammars
     install_helix
     install_wiz
     setup_previewers

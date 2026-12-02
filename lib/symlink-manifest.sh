@@ -68,6 +68,7 @@ SYMLINK_MANIFEST=(
     # whole-directory configs
     "ghostty:~/.config/ghostty"
     "helix:~/.config/helix"
+    "mitos:~/.config/mitos"
 )
 
 # Targets that tools rewrite in place (so a real file may already exist

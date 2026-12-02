@@ -171,6 +171,15 @@ check_tools() {
 
     local optional_tools=(mu mbsync msmtp rclone fzf mosh)
 
+    # mise installs mitos, but the grammars mitos/languages.toml adds are built
+    # locally, and a language without one opens unhighlighted.
+    local mitos_status
+    if mitos_status=$("$DOTFILES_DIR/bin/mitos-grammars" --check 2>&1); then
+        check_pass "mitos custom grammars built"
+    else
+        check_fail "$mitos_status"
+    fi
+
     # helix is built from source by bin/helix-build, not installed by mise, so
     # `hx` merely being on PATH proves nothing: it must be the pinned build,
     # and nothing earlier on PATH may shadow it.
@@ -486,6 +495,9 @@ update() {
     # `mise upgrade`'s job. From $HOME, so only the global config is in scope
     # and not a mise.toml in whatever directory this was run from.
     mise --cd "$HOME" install --yes
+    # A no-op unless a [[grammar]] entry or the mitos pin just moved.
+    "$DOTFILES_DIR/bin/mitos-grammars" ||
+        echo "mitos grammar build failed --- run 'mitos-grammars'"
     # A no-op unless the pull just moved helix/pinned-rev; only then does this
     # pay for a compile.
     "$DOTFILES_DIR/bin/helix-build" ||
@@ -542,7 +554,7 @@ case "${1:-}" in
 doctor) doctor ;;
 update) update ;;
 settings) settings ;;
-edit) "${EDITOR:-hx}" "$DOTFILES_DIR" ;;
+edit) "${EDITOR:-ms}" "$DOTFILES_DIR" ;;
 cd) echo "$DOTFILES_DIR" ;;
 *) usage ;;
 esac
