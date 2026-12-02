@@ -100,6 +100,12 @@ actual headings, not bold text as a substitute.
 - watson: always-on ANU Mac mini running the lx automation; the only route to
   SharePoint, via its `~/sharepoint/` (rules in the lx vault's `CLAUDE.md`)
 
+When a site needs me to sign in (SSO, MFA), open a headed
+`agent-browser --session <name> --restore` window on daysy over ssh, run in the
+background with a trailing `sleep 1800` so the daemon and its window stay alive,
+then drive it from separate calls against the same session. Use a virtual
+display on weddle only when I'm away from daysy.
+
 ### Other tools
 
 The `FLY_API_TOKEN` in my mise env reaches only the
