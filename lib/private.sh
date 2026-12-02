@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 #
 # The private overlay: benswift/dotfiles-private, cloned inside this checkout
-# at private/ (gitignored here, and re-included for rg, fd and helix by
+# at private/ (gitignored here, and re-included for rg, fd and mitos by
 # .ignore, so it edits and searches as one tree). It holds the config that
 # names institutional accounts and infrastructure: mail, weddle's backups, ssh
 # hosts. Everything public works without it, so a fresh machine bootstraps

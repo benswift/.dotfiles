@@ -46,18 +46,18 @@ command such as `/model` may change; `lib/settings-merge.jq` has the rules.
 Paths with no symlink targets, so absent from the manifest: `bin/` (on `PATH`
 via `zshenv`), `launchd/` (plists installed by hand, instructions in each
 header), `lib/` (bash helpers), `tests/` (uv single-file tests, run directly:
-`./tests/test_helix.py`), `backlog/` (Backlog.md tasks), `oxfmtrc.json` (shared
+`./tests/test_mitos.py`), `backlog/` (Backlog.md tasks), `oxfmtrc.json` (shared
 markdown/TOML format config).
 
-Editor and multiplexer config: `mitos/`, `helix/`, `ghostty/`, `rex/` (weddle
-runs the Rex server from `systemd/user/rex.service` with the binary from
-`bin/rex-install`; daysy's Rex.app connects to it). AI agents: `claude/`,
-`codex/`, `antigravity/`, `agent-run/`.
+Editor and multiplexer config: `mitos/`, `ghostty/`, `rex/` (weddle runs the Rex
+server from `systemd/user/rex.service` with the binary from `bin/rex-install`;
+daysy's Rex.app connects to it). AI agents: `claude/`, `codex/`, `antigravity/`,
+`agent-run/`.
 
 ### Private overlay
 
 `private/` is a separate private repo (`benswift/dotfiles-private`), cloned
-inside this checkout: gitignored here, re-included for rg/fd/helix by `.ignore`.
+inside this checkout: gitignored here, re-included for rg/fd/mitos by `.ignore`.
 It holds mail, weddle's backups, private ssh hosts and anything else naming
 institutional accounts or infrastructure, and has its own `AGENTS.md`.
 `lib/private.sh` lists the hooks it plugs into. Nothing public may depend on it:
@@ -74,7 +74,7 @@ overlay hasn't pushed breaks `dotfiles update` on every other machine.
 test suite, a lock audit (`scripts/audit-locks.py`) and gitleaks on every push.
 Its actions are pinned in `.github/workflows/actions.lock`: run
 `gh actions-lock` (`gh extension install github/gh-actions-lock`) after changing
-any `uses:` line. A tool the tests call must be installed there too; the helix
+any `uses:` line. A tool the tests call must be installed there too; the mitos
 and `*_wiz` suites stay local (see the workflow).
 
 ## Python
@@ -127,27 +127,12 @@ verify it.
 
 ## Editor (mitos)
 
-The editor is mitos (`ms`, `$EDITOR`), a helix fork, installed by mise at a
-pinned release. It renames settings and commands between releases without
-keeping the old names, so read its changelog before bumping the pin, then run
-`tests/test_mitos.py`. `mitos/config.toml` is mitos-only; `mitos/languages.toml`
-and `mitos/runtime/queries/` are shared with helix (`helix/` links to them), so
-keep them valid for both. After changing a `[[grammar]]` entry or bumping mitos,
-run `bin/mitos-grammars`; **never run `ms --grammar build` bare**, which
-rebuilds all ~300 grammars over the release's own.
-
-### Helix (fallback)
-
-Helix stays installed as a fallback. Upstream has tagged no release since
-25.07.1, so `bin/helix-build` compiles helix from the commit in
-`helix/pinned-rev` and installs `hx` into `~/.local/bin`. **Don't put helix back
-in mise** --- `mise activate` puts its bin dir ahead of `~/.local/bin`, so a
-mise-managed copy silently shadows the source build.
-
-The script's header covers the mechanism and its usage (`--update` moves the
-pin; commit `helix/pinned-rev` so the other machines follow). **Never run
-`hx --grammar build` by hand**: it writes grammars that shadow the build's own.
-`tests/test_helix.py`, run after every build, guards the setup.
+The editor is mitos (`ms`, `$EDITOR`), installed by mise at a pinned release. It
+renames settings and commands between releases without keeping the old names, so
+read its changelog before bumping the pin, then run `tests/test_mitos.py`. After
+changing a `[[grammar]]` entry in `mitos/languages.toml` or bumping mitos, run
+`bin/mitos-grammars`; **never run `ms --grammar build` bare**, which rebuilds
+all ~300 grammars over the release's own.
 
 ## Formatting
 

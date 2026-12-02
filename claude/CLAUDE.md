@@ -194,7 +194,7 @@ changes there with `git -C ~/.dotfiles/private`, not from `~/.dotfiles`.
 ### Formatter hook
 
 A PostToolUse hook (`~/.dotfiles/bin/claude-format`) reformats every file you
-write or edit with the formatter Helix uses on save. When that reflows a whole
+write or edit with the formatter mitos uses on save. When that reflows a whole
 file, so a small edit lands as a large diff, use the `ben:reflow-commit` skill
 to commit the reflow separately.
 
