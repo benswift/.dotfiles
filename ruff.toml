@@ -35,6 +35,7 @@ extend-include = [
   "bin/svg-validate",
   "bin/todo",
   "bin/vault-lint-sweep",
+  "bin/wiz-lsp",
 ]
 
 [lint.per-file-ignores]

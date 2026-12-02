@@ -75,6 +75,27 @@ language-servers = ["marksman"]
 file-types = [{ glob = "**/backlog/**/*.md" }]
 auto-format = false
 
+# wiz vault records: markdown plus bin/wiz-lsp, which reports `wiz validate`
+# problems where they occur and completes fields, enum values and [[links]].
+# It's listed first so its goto-definition and hover win over marksman's, which
+# don't know vault paths. Highlighting/injections inherit from markdown via
+# ~/.config/helix/runtime/queries/wiz-record/
+[[language]]
+name = "wiz-record"
+scope = "source.markdown"
+grammar = "markdown"
+language-servers = ["wiz-lsp", "marksman"]
+file-types = [{ glob = "**/vaults/wiz-*/**/*.md" }]
+auto-format = true
+formatter = { command = "oxfmt-helix", args = [
+  "--stdin-filepath",
+  "file.md",
+  "%{file_path_absolute}",
+] }
+
+[language-server.wiz-lsp]
+command = "wiz-lsp"
+
 # mdx: separate from markdown so oxfmt sees the .mdx extension via the
 # synthetic --stdin-filepath and uses its MDX parser. Without this, oxfmt
 # treats MDX expression containers as markdown emphasis and mangles

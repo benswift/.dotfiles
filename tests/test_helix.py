@@ -79,6 +79,7 @@ DETECTION_CASES = [
     ("decks/nested/partial.mdx", "astromotion-deck"),
     ("plain.mdx", "mdx"),
     ("proj/backlog/task-1.md", "backlog-task"),
+    ("vaults/wiz-anu/tasks/2026-01-02-plan.md", "wiz-record"),
     ("README.md", "markdown"),
     ("PULLREQ_EDITMSG", "markdown"),
     ("show.deck.svx", "markdown"),
@@ -92,6 +93,7 @@ DETECTION_CASES = [
 # exercises the real parser rather than an empty-input fast path.
 FORMATTER_SAMPLES = {
     "markdown": "# Heading\n\nsome  prose\n",
+    "wiz-record": "---\ntitle: A  note\n---\n\nsome  prose\n",
     "mdx": "# Heading\n\n{/* _class: hero */}\n\nsome  prose\n",
     "astromotion-deck": "# Slide\n\n{/* _class: hero */}\n\nsome  prose\n",
     "toml": 'a  =  1\n[table]\nb = "two"\n',
@@ -116,6 +118,7 @@ FORMATTER_EXTENSIONS = {
     "jsx": ".jsx",
     "markdown": ".md",
     "typescript": ".ts",
+    "wiz-record": ".md",
 }
 
 
