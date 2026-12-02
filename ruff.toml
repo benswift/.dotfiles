@@ -23,6 +23,7 @@ extend-include = [
   "bin/anu-legislation-sync",
   "bin/anu-publications-sync",
   "bin/check-skill-yaml",
+  "bin/ci-sweep",
   "bin/claude-find-session",
   "bin/hud",
   "bin/ingest-claude-logs",

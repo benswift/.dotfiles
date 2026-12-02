@@ -1,0 +1,352 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
+"""ci-sweep: fix red default-branch CI, or page Ben when a fix isn't simple.
+
+  ci-sweep [--dry-run]       # the fixing agent's instructions on stdin
+
+Run daily by the anu vault's ci-sweep workflow, whose body is the instructions.
+It reads the latest finished run of each active workflow (GitHub) or the latest
+finished pipeline (GitLab) on the default branch of every repo pushed in the
+last ACTIVE_DAYS: GitHub repos under GITHUB_OWNERS plus GITHUB_EXTRA, and GitLab
+projects Ben maintains on GITLAB_HOSTS. Forks and archived repos are skipped,
+and so is a failure older than ACTIVE_DAYS (a repo nobody has built since).
+
+A green repo has its oncall task (key `ci:<host>/<repo>`, tag `ci`) cleared. A
+red one with no open task is handed to the agent if it's AUTOFIX: a fresh clone
+in a temp dir, agent-run with the failing runs appended to the instructions.
+The fix counts only if the agent's last line is `VERDICT: fixed` and the clone's
+HEAD is now the remote branch's. Anything else files the oncall task, which
+pages: an agent that pages, fails or times out, a repo outside AUTOFIX, or a
+red run on a commit the sweep itself made (a `CI-Sweep:` trailer). While a task
+is open the repo is Ben's, so the sweep leaves it alone until it goes green.
+At most MAX_FIXES agents run a day; the rest wait for the next run.
+
+--dry-run prints the red repos and changes nothing. Exits 1 if any forge
+couldn't be read, so the workflow's failure reaches oncall.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+ACTIVE_DAYS = 90
+GITHUB_OWNERS = ("benswift", "extemporelang")
+GITHUB_EXTRA = ("digego/extempore",)
+GITLAB_HOSTS = ("gitlab.anu.edu.au", "gitlab.comp.anu.edu.au")
+# GitLab namespaces whose repos the agent may push to; the rest (teaching and
+# group repos) only page.
+GITLAB_AUTOFIX = ("u2548636/", "benswift/")
+RED = {"failure", "timed_out", "startup_failure"}
+SKIPPED_EVENTS = {"pull_request", "pull_request_target"}
+# wiz-due kills the whole run at 2h, so at most MAX_FIXES agents of AGENT_TIMEOUT.
+AGENT_TIMEOUT = 30 * 60
+MAX_FIXES = 2
+TRAILER = "CI-Sweep:"
+
+
+@dataclass(frozen=True)
+class Repo:
+    host: str
+    path: str
+    ident: str  # GitHub owner/name, or GitLab project id
+    branch: str
+    clone_url: str
+    autofix: bool
+
+    @property
+    def key(self) -> str:
+        return f"ci:{self.host}/{self.path}"
+
+
+@dataclass(frozen=True)
+class Failure:
+    name: str
+    url: str
+    sha: str
+    by_sweep: bool
+    at: datetime
+
+
+def run(cmd: list[str], **kwargs: Any) -> str:
+    return subprocess.run(
+        cmd, check=True, capture_output=True, text=True, **kwargs
+    ).stdout
+
+
+def gh_api(endpoint: str, **params: str) -> Any:
+    fields = [arg for k, v in params.items() for arg in ("-f", f"{k}={v}")]
+    return json.loads(run(["gh", "api", "-X", "GET", endpoint, *fields]))
+
+
+def glab_api(host: str, endpoint: str) -> Any:
+    return json.loads(run(["glab", "api", endpoint], env=glab_env(host)))
+
+
+def glab_env(host: str) -> dict[str, str]:
+    return {**os.environ, "GITLAB_HOST": host}
+
+
+def github_repos(since: datetime) -> Iterator[Repo]:
+    fields = "nameWithOwner,pushedAt,defaultBranchRef,sshUrl,isFork,isArchived"
+    rows: list[dict[str, Any]] = []
+    for owner in GITHUB_OWNERS:
+        rows += json.loads(
+            run(["gh", "repo", "list", owner, "--limit", "1000", "--json", fields])
+        )
+    for path in GITHUB_EXTRA:
+        rows.append(json.loads(run(["gh", "repo", "view", path, "--json", fields])))
+    for row in rows:
+        branch = (row.get("defaultBranchRef") or {}).get("name")
+        pushed = datetime.fromisoformat(row["pushedAt"])
+        if row["isFork"] or row["isArchived"] or not branch or pushed < since:
+            continue
+        yield Repo(
+            "github.com",
+            row["nameWithOwner"],
+            row["nameWithOwner"],
+            branch,
+            row["sshUrl"],
+            True,
+        )
+
+
+def gitlab_repos(host: str, since: datetime) -> Iterator[Repo]:
+    rows = glab_api(
+        host,
+        "projects?membership=true&min_access_level=40&archived=false&per_page=100"
+        f"&last_activity_after={since.strftime('%Y-%m-%dT%H:%M:%SZ')}",
+    )
+    for row in rows:
+        branch = row.get("default_branch")
+        if row.get("forked_from_project") or not row.get("jobs_enabled") or not branch:
+            continue
+        path = row["path_with_namespace"]
+        yield Repo(
+            host,
+            path,
+            str(row["id"]),
+            branch,
+            row["ssh_url_to_repo"],
+            path.startswith(GITLAB_AUTOFIX),
+        )
+
+
+def github_failures(repo: Repo) -> list[Failure]:
+    workflows = gh_api(f"repos/{repo.ident}/actions/workflows", per_page="100")
+    active = {w["id"] for w in workflows["workflows"] if w["state"] == "active"}
+    runs = gh_api(
+        f"repos/{repo.ident}/actions/runs",
+        branch=repo.branch,
+        status="completed",
+        per_page="100",
+    )["workflow_runs"]
+    latest: dict[int, dict[str, Any]] = {}
+    for r in runs:  # newest first
+        if r["event"] not in SKIPPED_EVENTS and r["workflow_id"] in active:
+            latest.setdefault(r["workflow_id"], r)
+    return [
+        Failure(
+            r["name"],
+            r["html_url"],
+            r["head_sha"],
+            TRAILER in ((r.get("head_commit") or {}).get("message") or ""),
+            datetime.fromisoformat(r["created_at"]),
+        )
+        for r in latest.values()
+        if r["conclusion"] in RED
+    ]
+
+
+def gitlab_failures(repo: Repo) -> list[Failure]:
+    pipelines = glab_api(
+        repo.host,
+        f"projects/{repo.ident}/pipelines?ref={quote(repo.branch, safe='')}&per_page=20",
+    )
+    for p in pipelines:  # newest first
+        if p["status"] == "success":
+            return []
+        if p["status"] == "failed":
+            commit = glab_api(
+                repo.host, f"projects/{repo.ident}/repository/commits/{p['sha']}"
+            )
+            return [
+                Failure(
+                    "pipeline",
+                    p["web_url"],
+                    p["sha"],
+                    TRAILER in commit["message"],
+                    datetime.fromisoformat(p["updated_at"]),
+                )
+            ]
+    return []
+
+
+def failures_for(repo: Repo) -> list[Failure]:
+    if repo.host == "github.com":
+        return github_failures(repo)
+    return gitlab_failures(repo)
+
+
+def open_tasks() -> dict[str, str]:
+    rows = json.loads(
+        run(["wiz", "query", "anu", 'type == "task" && "ci" in tags', "-json"])
+    )
+    return {r["fields"]["unit"]: r["path"] for r in rows if r["fields"].get("unit")}
+
+
+def context(repo: Repo, failures: list[Failure]) -> str:
+    lines = [
+        "\n## This run\n",
+        f"- repo: {repo.path} on {repo.host} (project id {repo.ident})",
+        f"- default branch: {repo.branch}, cloned into the working directory",
+        "- failing:",
+        *(f"  - {f.name}: {f.url} (commit {f.sha[:10]})" for f in failures),
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def attempt(repo: Repo, failures: list[Failure], instructions: str) -> tuple[bool, str]:
+    """Run the agent on a fresh clone; return (fixed, its output)."""
+    with tempfile.TemporaryDirectory(prefix="ci-sweep-") as tmp:
+        clone = Path(tmp) / "repo"
+        run(["git", "clone", "--quiet", repo.clone_url, str(clone)])
+        cmd = ["agent-run", "--bypass-permissions", "--model", "sonnet"]
+        try:
+            result = subprocess.run(
+                [*cmd, "--cwd", str(clone)],
+                input=instructions + context(repo, failures),
+                capture_output=True,
+                text=True,
+                timeout=AGENT_TIMEOUT,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return (
+                False,
+                f"The fixing agent timed out after {AGENT_TIMEOUT // 60} minutes.",
+            )
+        lines = result.stdout.strip().splitlines()
+        last = lines[-1].strip() if lines else ""
+        output = (result.stdout + result.stderr).strip()
+        if result.returncode != 0 or last != "VERDICT: fixed":
+            return False, output
+        head = run(["git", "-C", str(clone), "rev-parse", "HEAD"]).strip()
+        remote = run(
+            [
+                "git",
+                "-C",
+                str(clone),
+                "ls-remote",
+                "origin",
+                f"refs/heads/{repo.branch}",
+            ]
+        ).split()
+        pushed = bool(remote) and remote[0] == head
+        if not pushed or head in {f.sha for f in failures}:
+            return (
+                False,
+                output + "\n\nci-sweep: the agent said fixed but pushed nothing.",
+            )
+        return True, output
+
+
+def page(repo: Repo, failures: list[Failure], why: str) -> None:
+    runs = "\n".join(f"- [{f.name}]({f.url})" for f in failures)
+    body = f"Default-branch CI on {repo.host}/{repo.path} is red.\n\n{runs}\n\n{why}\n"
+    run(
+        ["oncall", "file", "-n", "-t", "ci", repo.key, f"CI red: {repo.path}"],
+        input=body,
+    )
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args()
+    instructions = "" if sys.stdin.isatty() else sys.stdin.read()
+    if not args.dry_run and not instructions.strip():
+        print("ci-sweep: no instructions on stdin", file=sys.stderr)
+        return 2
+
+    since = datetime.now(UTC) - timedelta(days=ACTIVE_DAYS)
+    unreadable = 0
+    repos: list[Repo] = []
+    try:
+        repos += github_repos(since)
+    except subprocess.CalledProcessError as e:
+        print(f"github.com: couldn't list repos: {e.stderr.strip()}")
+        unreadable += 1
+    for host in GITLAB_HOSTS:
+        try:
+            repos += gitlab_repos(host, since)
+        except subprocess.CalledProcessError as e:
+            print(f"{host}: couldn't list projects: {e.stderr.strip()}")
+            unreadable += 1
+
+    tasks = open_tasks()
+    attempts = 0
+    for repo in repos:
+        try:
+            failures = failures_for(repo)
+        except subprocess.CalledProcessError as e:
+            print(f"{repo.key}: couldn't read CI: {e.stderr.strip()}")
+            unreadable += 1
+            continue
+        if failures and all(f.at < since for f in failures):
+            print(f"{repo.key}: last failed before {since:%Y-%m-%d}, ignored")
+            continue
+        failures = [f for f in failures if f.at >= since]
+        if not failures:
+            if repo.key in tasks and not args.dry_run:
+                run(["oncall", "clear", "-n", repo.key])
+                print(f"{repo.key}: green, task cleared")
+            continue
+        names = ", ".join(f.name for f in failures)
+        if args.dry_run:
+            mode = (
+                "open task" if repo.key in tasks else "fix" if repo.autofix else "page"
+            )
+            print(f"{repo.key}: red ({names}) -> {mode}")
+            continue
+        if repo.key in tasks:
+            print(f"{repo.key}: red ({names}), task already open")
+            continue
+        if not repo.autofix:
+            page(
+                repo, failures, "This repo is page-only, so the sweep didn't try a fix."
+            )
+            print(f"{repo.key}: red ({names}), paged")
+            continue
+        if any(f.by_sweep for f in failures):
+            page(repo, failures, "The sweep's own fix didn't turn it green.")
+            print(f"{repo.key}: red after the sweep's fix, paged")
+            continue
+        if attempts == MAX_FIXES:
+            print(f"{repo.key}: red ({names}), left for the next run")
+            continue
+        attempts += 1
+        fixed, output = attempt(repo, failures, instructions)
+        print(f"{repo.key}: red ({names}), agent {'fixed' if fixed else 'paged'}")
+        print(output)
+        if not fixed:
+            tail = "\n".join(output.splitlines()[-40:])
+            page(repo, failures, f"The sweep's agent didn't fix it:\n\n{tail}")
+    return 1 if unreadable else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
