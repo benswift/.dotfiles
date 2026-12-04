@@ -52,9 +52,8 @@ sysup() {
     dotfiles update
 }
 alias task="backlog task"
-# todo (bin/todo): list / do / block, or bare words for a new task
-# wt: the same tasks as a terminal UI (wiz-tui, built by bin/wiz-build);
-# `wt add some words` files one
+# wt: my open tasks as a terminal UI (wiz-tui, built by bin/wiz-build);
+# `wt list` prints them and `wt add some words` files one
 alias wt="wiz-tui"
 # A titled note in the anu vault, opened in the editor; with text on stdin,
 # that's its body instead: `note Call with Ann < minutes.md`.

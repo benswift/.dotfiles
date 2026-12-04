@@ -8,10 +8,10 @@ against the real wiz.
 
 A failure files one task per key, and adds to it once a day while it lasts; a
 success deletes the open tasks through wiz remove. The anu vault is
-tests/fixtures/todo/anu, whose two backup.service tasks stand in for a job that
-failed twice before oncall kept one task per key. Pages go to a stub mise in
-the test's HOME. Like test_todo_wiz.py, this stays local: CI can't build the
-engine.
+tests/fixtures/anu (the real vault's task type, kept in step with it), whose
+two backup.service tasks stand in for a job that failed twice before oncall
+kept one task per key. Pages go to a stub mise in the test's HOME. This stays
+local: CI can't build the engine.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).parent.parent
-FIXTURE = ROOT / "tests" / "fixtures" / "todo" / "anu"
+FIXTURE = ROOT / "tests" / "fixtures" / "anu"
 WIZ = os.environ.get("WIZ") or shutil.which("wiz")
 UNIT = "backup.service"
 

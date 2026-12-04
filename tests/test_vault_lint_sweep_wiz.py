@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).parent.parent
-TYPES = ROOT / "tests" / "fixtures" / "todo" / "anu" / "_types"
+TYPES = ROOT / "tests" / "fixtures" / "anu" / "_types"
 WIZ = os.environ.get("WIZ") or shutil.which("wiz")
 
 pytestmark = pytest.mark.skipif(WIZ is None, reason="needs wiz on PATH")

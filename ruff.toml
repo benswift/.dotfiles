@@ -33,7 +33,6 @@ extend-include = [
   "bin/s2",
   "bin/styled-image-gen",
   "bin/svg-validate",
-  "bin/todo",
   "bin/vault-lint-sweep",
 ]
 
