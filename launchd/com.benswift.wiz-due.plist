@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  The macOS twin of systemd/user/wiz-due.timer: every 15 minutes, run the wiz
-  workflows due on this machine, then sync every registered vault, under
-  bin/launchd-run (PATH, timeout, failure paging; see its header). Under
+  The macOS twin of systemd/user/wiz-due.timer: every 15 minutes, run
+  bin/wiz-due (the wiz workflows due on this machine, then a sync of every
+  registered vault, each failure filed under its own key) under bin/launchd-run
+  (PATH, timeout, and paging if wiz-due itself fails; see its header). Under
   mise exec so the [env] block reaches the command workflows.
 
   A run launchd defers across sleep fires at the next wake, which may be a
@@ -29,7 +30,7 @@
         <string>--</string>
         <string>/bin/sh</string>
         <string>-c</string>
-        <string>in-darkwake &amp;&amp; exit 0; wait-for-network || exit 0; mise exec --cd "$HOME" -- sh -c 'wiz due -all; s=$?; wiz sync -all || exit; exit $s'</string>
+        <string>in-darkwake &amp;&amp; exit 0; wait-for-network || exit 0; mise exec --cd "$HOME" -- wiz-due</string>
     </array>
     <key>StartInterval</key>
     <integer>900</integer>

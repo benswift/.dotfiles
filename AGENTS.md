@@ -145,12 +145,14 @@ the editor runs on save (dispatch table in the script; mirrors
 Each script's header says what it does and how; read it before using or changing
 one.
 
-The `wiz-due` units (`systemd/user/wiz-due.service`, its launchd twin) run every
-registered vault's due workflows on this host, then `wiz sync -all`; anu's are
+The `wiz-due` units (`systemd/user/wiz-due.service`, its launchd twin) run
+`bin/wiz-due`: every registered vault's due workflows on this host, then
+`wiz sync -all`, each failure filed under a key of its own. anu's workflows are
 in the vault's `workflows/`, among them `health` (the job health check,
-`bin/pkb-health`). `unit-oncall` (systemd) and `launchd-run` (launchd) file
-failures as anu tasks through `bin/oncall`, which the comp4020 sweeps share; it
-needs the engine's `wiz add -once`.
+`bin/pkb-health`). Every job failure reaches Ben as an anu task through
+`bin/oncall`, which does the deduplication and paging for all its callers (its
+header lists them); a caller keeps no debounce of its own. It needs the engine's
+`wiz add -once`.
 
 `bin/wiz-build` builds the wiz engine and wiz-tui (`wt`, the task list) from
 source; `wiz-tui/config.toml` holds its views.
