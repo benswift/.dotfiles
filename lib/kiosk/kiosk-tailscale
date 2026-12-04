@@ -14,4 +14,5 @@ command -v tailscale >/dev/null || {
     exit 1
 }
 tailscale up --auth-key=file:/etc/kiosk-tailscale-authkey --ssh --hostname="$(hostname)" --accept-dns=false
+tailscale set --auto-update
 rm -f /etc/kiosk-tailscale-authkey
