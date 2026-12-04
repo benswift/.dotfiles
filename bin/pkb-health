@@ -3,20 +3,20 @@
 # requires-python = ">=3.12"
 # dependencies = []
 # ///
-"""pkb-health: are the other scheduled jobs alive, and is strproxy up?
+"""pkb-health: are the other scheduled jobs alive, and are the hosts up?
 
   pkb-health <config.toml>
 
 Deterministic, no model involved. A job is healthy when its timer is active,
-its last run did not fail, and it completed within `max_age`. Host checks run
-a command over ssh and compare stdout to a regex (or expect nothing). A
-problem that was not in the previous run's state gets a Pushover page, so a
-job that stops firing is noticed the day it happens. The full result goes to
-stdout, which wiz keeps in the health workflow's log. Config format:
+its last run did not fail, and it completed recently. "Recently" comes from the
+timer itself: the widest gap between its next OnCalendar elapses, plus its
+RandomizedDelaySec, plus a quarter of that gap (at least 30 minutes) for the
+run to finish. A run still going after that long is reported as stuck. Host
+checks run a command over ssh and compare stdout to a regex (or expect
+nothing). Config format:
 
     [[unit]]
     name = "aps-scrape"          # <name>.service and <name>.timer
-    max_age = "26h"              # last completion within this (m/h/d)
 
     [[ssh]]
     host = "strproxy"
@@ -25,6 +25,12 @@ stdout, which wiz keeps in the health workflow's log. Config format:
     command = "curl -s -o /dev/null -w '%{http_code}' -m 5 http://localhost:4000"
     expect = "^[0-9]{3}$"        # regex against stdout; or expect_empty = true
     ignore = ["logrotate"]       # lines dropped before an expect_empty check
+
+Problems reach Ben through bin/oncall, keyed `health:<problem>`, like every
+other job failure: a problem seen on two runs in a row files a task (which
+pages), a problem that persists is filed again each REARM so oncall re-pages
+daily, and a filed problem that clears deletes its task. The full result goes
+to stdout, which wiz keeps in the health workflow's log.
 """
 
 from __future__ import annotations
@@ -36,18 +42,32 @@ import subprocess
 import sys
 import tomllib
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
 
-UNITS = {"m": 60, "h": 3600, "d": 86400}
+REARM = timedelta(hours=24)
+MIN_GRACE = timedelta(minutes=30)
+KEY_PREFIX = "health:"
+ITERATIONS = 50
+SPAN_UNITS = {
+    "us": 1e-6,
+    "ms": 1e-3,
+    "s": 1,
+    "min": 60,
+    "h": 3600,
+    "d": 86400,
+    "w": 604800,
+}
 
 
-def state_dir() -> Path:
-    """Machine-local state: the previous run's problems, for paging only on
-    new ones. Never synced."""
-    return Path(
-        os.environ.get("PKB_HEALTH_STATE", "~/.local/state/pkb-health")
-    ).expanduser()
+def state_path() -> Path:
+    """Machine-local state: last run's problems and when each was filed."""
+    return (
+        Path(os.environ.get("PKB_HEALTH_STATE", "~/.local/state/pkb-health"))
+        .expanduser()
+        .joinpath("state.json")
+    )
 
 
 @dataclass(frozen=True)
@@ -57,10 +77,17 @@ class Problem:
 
 
 @dataclass(frozen=True)
+class Schedule:
+    gap: timedelta  # widest gap between elapses
+    limit: timedelta  # how long since the last completion is still healthy
+
+
+@dataclass(frozen=True)
 class UnitStatus:
     timer_active: bool
     result: str
     active_state: str
+    last_start: datetime | None
     last_exit: datetime | None
     last_trigger: datetime | None
 
@@ -76,20 +103,18 @@ class SshCheck:
 
 @dataclass(frozen=True)
 class Config:
-    units: dict[str, timedelta] = field(default_factory=dict)
+    units: tuple[str, ...] = ()
     hosts: dict[str, tuple[SshCheck, ...]] = field(default_factory=dict)
 
 
-def parse_duration(text: str) -> timedelta:
-    match = re.fullmatch(r"(\d+)([mhd])", text.strip())
-    if not match:
-        raise ValueError(f"bad duration {text!r} (want e.g. 90m, 26h, 2d)")
-    return timedelta(seconds=int(match.group(1)) * UNITS[match.group(2)])
+@dataclass(frozen=True)
+class State:
+    seen: frozenset[str] = frozenset()
+    filed: dict[str, datetime] = field(default_factory=dict)
 
 
 def load_config(path: Path) -> Config:
     data = tomllib.loads(path.read_text())
-    units = {u["name"]: parse_duration(u["max_age"]) for u in data.get("unit", [])}
     hosts = {
         h["host"]: tuple(
             SshCheck(
@@ -103,7 +128,7 @@ def load_config(path: Path) -> Config:
         )
         for h in data.get("ssh", [])
     }
-    return Config(units=units, hosts=hosts)
+    return Config(units=tuple(u["name"] for u in data.get("unit", [])), hosts=hosts)
 
 
 def parse_systemd_time(text: str) -> datetime | None:
@@ -114,6 +139,39 @@ def parse_systemd_time(text: str) -> datetime | None:
     return datetime.strptime(f"{parts[1]} {parts[2]}", "%Y-%m-%d %H:%M:%S").astimezone()
 
 
+def parse_timespan(text: str) -> timedelta:
+    """systemd's '1h 30min', '2min', '0' -> timedelta."""
+    seconds = 0.0
+    for value, unit in re.findall(r"(\d+)\s*([a-z]+)", text):
+        if unit not in SPAN_UNITS:
+            raise ValueError(f"unknown timespan unit {unit!r} in {text!r}")
+        seconds += int(value) * SPAN_UNITS[unit]
+    return timedelta(seconds=seconds)
+
+
+def calendar_specs(timers_calendar: str) -> list[str]:
+    """TimersCalendar's '{ OnCalendar=*-*-* 03:00:00 ; next_elapse=... }' blocks."""
+    return re.findall(r"OnCalendar=(.*?) ;", timers_calendar)
+
+
+def parse_elapses(analyze_output: str) -> list[datetime]:
+    """The '(in UTC): Fri 2026-12-04 01:00:00 UTC' lines of systemd-analyze
+    calendar, read in UTC so a DST change can't skew a gap."""
+    return [
+        datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC)
+        for stamp in re.findall(r"\(in UTC\): \w+ (\S+ \S+) UTC", analyze_output)
+    ]
+
+
+def schedule_for(elapses: list[datetime], delay: timedelta) -> Schedule | None:
+    times = sorted(elapses)
+    gaps = [b - a for a, b in pairwise(times)]
+    if not gaps:
+        return None
+    gap = max(gaps)
+    return Schedule(gap=gap, limit=gap + delay + max(MIN_GRACE, gap / 4))
+
+
 def systemctl_show(unit: str, *properties: str) -> dict[str, str]:
     args = ["systemctl", "--user", "show", unit]
     for prop in properties:
@@ -122,29 +180,59 @@ def systemctl_show(unit: str, *properties: str) -> dict[str, str]:
     return dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
 
 
-def unit_status(name: str) -> UnitStatus:
-    service = systemctl_show(
-        f"{name}.service", "Result", "ActiveState", "ExecMainExitTimestamp"
+def unit_schedule(timer: dict[str, str]) -> Schedule | None:
+    specs = calendar_specs(timer.get("TimersCalendar", ""))
+    if not specs:
+        return None
+    out = subprocess.run(
+        ["systemd-analyze", "calendar", f"--iterations={ITERATIONS}", *specs],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return schedule_for(
+        parse_elapses(out), parse_timespan(timer.get("RandomizedDelayUSec", "0"))
     )
-    timer = systemctl_show(f"{name}.timer", "ActiveState", "LastTriggerUSec")
-    return UnitStatus(
+
+
+def unit_status(name: str) -> tuple[UnitStatus, Schedule | None]:
+    service = systemctl_show(
+        f"{name}.service",
+        "Result",
+        "ActiveState",
+        "ExecMainStartTimestamp",
+        "ExecMainExitTimestamp",
+    )
+    timer = systemctl_show(
+        f"{name}.timer",
+        "ActiveState",
+        "LastTriggerUSec",
+        "TimersCalendar",
+        "RandomizedDelayUSec",
+    )
+    status = UnitStatus(
         timer_active=timer.get("ActiveState") == "active",
         result=service.get("Result", "unknown"),
         active_state=service.get("ActiveState", "unknown"),
+        last_start=parse_systemd_time(service.get("ExecMainStartTimestamp", "")),
         last_exit=parse_systemd_time(service.get("ExecMainExitTimestamp", "")),
         last_trigger=parse_systemd_time(timer.get("LastTriggerUSec", "")),
     )
+    return status, unit_schedule(timer)
+
+
+def hours(span: timedelta) -> str:
+    return f"{span.total_seconds() / 3600:.0f}h"
 
 
 def evaluate_unit(
-    name: str, max_age: timedelta, status: UnitStatus, now: datetime
+    name: str, schedule: Schedule | None, status: UnitStatus, now: datetime
 ) -> list[Problem]:
     problems: list[Problem] = []
     if not status.timer_active:
         problems.append(
             Problem(
-                f"{name}:timer",
-                f"**{name}**: timer is not active, so it will never fire",
+                f"{name}:timer", f"{name}: timer is not active, so it will never fire"
             )
         )
     if status.active_state == "failed" or status.result not in (
@@ -154,23 +242,38 @@ def evaluate_unit(
     ):
         problems.append(
             Problem(
-                f"{name}:failed",
-                f"**{name}**: last run failed (result={status.result})",
+                f"{name}:failed", f"{name}: last run failed (result={status.result})"
             )
         )
+    if schedule is None:
+        if status.timer_active:
+            problems.append(
+                Problem(
+                    f"{name}:schedule",
+                    f"{name}: timer has no OnCalendar schedule to judge it by",
+                )
+            )
+        return problems
     if status.active_state == "activating":
-        return problems  # mid-run: age is meaningless until it finishes
+        started = status.last_start or status.last_trigger
+        if started is not None and now - started > schedule.limit:
+            problems.append(
+                Problem(
+                    f"{name}:stuck",
+                    f"{name}: running since {started:%a %H:%M}, {hours(now - started)} (limit {hours(schedule.limit)})",
+                )
+            )
+        return problems
     last = status.last_exit or status.last_trigger
     if last is None:
         problems.append(
-            Problem(f"{name}:never", f"**{name}**: has never run on this machine")
+            Problem(f"{name}:never", f"{name}: has never run on this machine")
         )
-    elif now - last > max_age:
-        age = now - last
+    elif now - last > schedule.limit:
         problems.append(
             Problem(
                 f"{name}:stale",
-                f"**{name}**: last completed {last:%a %H:%M}, {age.total_seconds() / 3600:.0f}h ago (limit {max_age.total_seconds() / 3600:.0f}h)",
+                f"{name}: last completed {last:%a %H:%M}, {hours(now - last)} ago (limit {hours(schedule.limit)} for a {hours(schedule.gap)} schedule)",
             )
         )
     return problems
@@ -200,21 +303,19 @@ def evaluate_ssh(host: str, check: SshCheck, rc: int, stdout: str) -> Problem | 
             line for line in lines if not any(re.search(p, line) for p in check.ignore)
         ]
         if kept:
-            return Problem(key, f"**{host}** {check.name}: " + "; ".join(kept[:5]))
+            return Problem(key, f"{host} {check.name}: " + "; ".join(kept[:5]))
         return None
     if rc != 0 and not lines:
-        return Problem(
-            key, f"**{host}** {check.name}: command exited {rc} with no output"
-        )
+        return Problem(key, f"{host} {check.name}: command exited {rc} with no output")
     if check.expect and not re.search(check.expect, stdout.strip()):
-        return Problem(key, f"**{host}** {check.name}: got {stdout.strip()[:80]!r}")
+        return Problem(key, f"{host} {check.name}: got {stdout.strip()[:80]!r}")
     return None
 
 
 def check_host(host: str, checks: tuple[SshCheck, ...]) -> list[Problem]:
     rc, _ = run_ssh(host, "true")
     if rc != 0:
-        return [Problem(f"{host}:ssh", f"**{host}**: unreachable over ssh (exit {rc})")]
+        return [Problem(f"{host}:ssh", f"{host}: unreachable over ssh (exit {rc})")]
     problems = []
     for check in checks:
         problem = evaluate_ssh(host, check, *run_ssh(host, check.command))
@@ -231,36 +332,83 @@ def render(problems: list[Problem], n_units: int, n_checks: int) -> str:
     )
 
 
-def page_new_problems(problems: list[Problem]) -> bool:
-    """Page once per newly-seen problem key; state lives in the state dir.
-
-    A key is only recorded once its page has gone out, so a failed page is
-    retried on the next run. Returns False when the page failed.
-    """
-    path = state_dir() / "health.json"
-    previous = set(json.loads(path.read_text())) if path.exists() else set()
+def plan(
+    problems: list[Problem], state: State, now: datetime
+) -> tuple[list[Problem], list[str]]:
+    """What to file (seen last run too, and not filed within REARM) and which
+    filed keys to clear (no longer a problem)."""
+    to_file = [
+        p
+        for p in problems
+        if p.key in state.seen
+        and (p.key not in state.filed or now - state.filed[p.key] >= REARM)
+    ]
     current = {p.key for p in problems}
-    new = [p for p in problems if p.key not in previous]
-    sent = True
-    if new:
-        body = "\n".join(re.sub(r"\*\*", "", p.message) for p in new)
-        result = subprocess.run(
-            ["mise", "exec", "--", "notify-pushover", "--title", "pkb-health"],
-            input=body,
-            text=True,
-            capture_output=True,
-            check=False,
-        )
-        if result.returncode != 0:
-            sent = False
-            current -= {p.key for p in new}
-            print(
-                f"pkb-health: page failed (exit {result.returncode}): {result.stderr.strip()}",
-                file=sys.stderr,
-            )
+    return to_file, [key for key in state.filed if key not in current]
+
+
+def load_state(path: Path) -> State:
+    if not path.exists():
+        return State()
+    data = json.loads(path.read_text())
+    return State(
+        seen=frozenset(data["seen"]),
+        filed={k: datetime.fromisoformat(v) for k, v in data["filed"].items()},
+    )
+
+
+def save_state(path: Path, state: State) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(sorted(current)))
-    return sent
+    path.write_text(
+        json.dumps(
+            {
+                "seen": sorted(state.seen),
+                "filed": {k: v.isoformat() for k, v in sorted(state.filed.items())},
+            },
+            indent=2,
+        )
+    )
+
+
+def oncall(*args: str, body: str = "") -> bool:
+    """Run bin/oncall; -n leaves sharing to wiz due, which syncs around the
+    workflow."""
+    result = subprocess.run(
+        ["oncall", *args], input=body, capture_output=True, text=True, check=False
+    )
+    if result.returncode != 0:
+        print(
+            f"pkb-health: oncall {' '.join(args)} failed (exit {result.returncode}): "
+            f"{result.stderr.strip()}",
+            file=sys.stderr,
+        )
+    return result.returncode == 0
+
+
+def report(problems: list[Problem], state: State, now: datetime) -> tuple[State, bool]:
+    """File and clear through oncall; the new state records only what worked,
+    so a failed call is retried next run."""
+    to_file, to_clear = plan(problems, state, now)
+    filed = dict(state.filed)
+    ok = True
+    for p in to_file:
+        body = (
+            f"{p.message}\n\nFound by the anu vault's health workflow (bin/pkb-health); "
+            "each run's log is under ~/.local/state/wiz/logs/anu/health/."
+        )
+        key = KEY_PREFIX + p.key
+        if oncall(
+            "file", "-n", "-t", "oncall", "-p", p.message, key, p.message, body=body
+        ):
+            filed[p.key] = now
+        else:
+            ok = False
+    for key in to_clear:
+        if oncall("clear", "-n", KEY_PREFIX + key):
+            del filed[key]
+        else:
+            ok = False
+    return State(seen=frozenset(p.key for p in problems), filed=filed), ok
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -271,14 +419,18 @@ def main(argv: list[str] | None = None) -> int:
     config = load_config(Path(args[0]))
     now = datetime.now().astimezone()
     problems: list[Problem] = []
-    for name, max_age in config.units.items():
-        problems += evaluate_unit(name, max_age, unit_status(name), now)
+    for name in config.units:
+        status, schedule = unit_status(name)
+        problems += evaluate_unit(name, schedule, status, now)
     for host, checks in config.hosts.items():
         problems += check_host(host, checks)
-    n_checks = sum(len(c) for c in config.hosts.values())
-    paged = page_new_problems(problems)
-    print(re.sub(r"\*\*", "", render(problems, len(config.units), n_checks)))
-    return 0 if paged else 1
+    path = state_path()
+    state, ok = report(problems, load_state(path), now)
+    save_state(path, state)
+    print(
+        render(problems, len(config.units), sum(len(c) for c in config.hosts.values()))
+    )
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":
