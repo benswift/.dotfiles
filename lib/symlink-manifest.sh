@@ -35,6 +35,7 @@ SYMLINK_MANIFEST=(
     # tools
     "mise/config.toml:~/.config/mise/config.toml"
     "rex/init.lua:~/.config/rex/init.lua"
+    "wiz-tui/config.toml:~/.config/wiz-tui/config.toml"
     # yazi: linked file-by-file rather than as a directory, because
     # ~/.config/yazi/plugins is owned by `ya pkg`
     "yazi/yazi.toml:~/.config/yazi/yazi.toml"

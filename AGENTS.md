@@ -152,6 +152,9 @@ in the vault's `workflows/`, among them `health` (the job health check,
 failures as anu tasks through `bin/oncall`, which the comp4020 sweeps share; it
 needs the engine's `wiz add -once`.
 
+`bin/wiz-build` builds the wiz engine and wiz-tui (`wt`, the task list) from
+source; `wiz-tui/config.toml` holds its views.
+
 yazi's plugin dir is owned by `ya pkg`, which is why `yazi/` configs are
 symlinked file-by-file rather than as a directory.
 
