@@ -46,8 +46,6 @@ Skills for writing tasks:
   forums, project docs, slide decks), and the AI-trope pass
 - `ben:deslop` --- repo-wide or file-level copyedit to strip AI tropes,
   Claudisms, and instruction-file bloat
-- `ben:jamesian` --- Christensen generative rhetoric revision (only when I ask
-  for it)
 
 ### Pet hates
 
