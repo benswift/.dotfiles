@@ -235,49 +235,23 @@ def calls(log: Path) -> list[str]:
 STALE = health.Problem("a:stale", "a: stale")
 
 
-def test_problem_files_on_its_second_run_then_rearms_daily(oncall_log: Path) -> None:
-    state, ok = health.report([STALE], health.State(), NOW)
-    assert ok and calls(oncall_log) == []
-    for hour in (1, 2, 24):
-        state, ok = health.report([STALE], state, NOW + timedelta(hours=hour))
-    assert ok and calls(oncall_log) == ["file a: stale"]
-    state, ok = health.report([STALE], state, NOW + timedelta(hours=25))
-    assert calls(oncall_log) == ["file a: stale", "file a: stale"]
+def test_every_problem_goes_to_oncall_which_keeps_only_those(oncall_log: Path) -> None:
+    """oncall owns the two-in-a-row wait, the daily repeat and the clearing;
+    pkb-health reports what it sees."""
+    assert health.report([STALE])
+    assert calls(oncall_log) == ["file a: stale", "keep health:a:stale"]
 
 
-def test_one_run_blip_never_files(oncall_log: Path) -> None:
-    state, _ = health.report([STALE], health.State(), NOW)
-    state, _ = health.report([], state, NOW + timedelta(hours=1))
-    health.report([STALE], state, NOW + timedelta(hours=2))
-    assert calls(oncall_log) == []
+def test_no_problems_clears_whatever_was_reported(oncall_log: Path) -> None:
+    assert health.report([])
+    assert calls(oncall_log) == ["keep health:"]
 
 
-def test_recovered_problem_clears_its_task(oncall_log: Path) -> None:
-    state, _ = health.report([STALE], health.State(), NOW)
-    state, _ = health.report([STALE], state, NOW + timedelta(hours=1))
-    state, ok = health.report([], state, NOW + timedelta(hours=2))
-    assert ok and calls(oncall_log) == ["file a: stale", "clear health:a:stale"]
-    assert state.filed == {}
-
-
-def test_failed_file_is_retried_next_run(
+def test_a_failed_oncall_fails_the_run(
     oncall_log: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    state, _ = health.report([STALE], health.State(), NOW)
     monkeypatch.setenv("FAIL_ONCALL", "1")
-    state, ok = health.report([STALE], state, NOW + timedelta(hours=1))
-    assert not ok and state.filed == {}
-    monkeypatch.delenv("FAIL_ONCALL")
-    state, ok = health.report([STALE], state, NOW + timedelta(hours=2))
-    assert ok and calls(oncall_log) == ["file a: stale"]
-
-
-def test_state_round_trip(tmp_path: Path) -> None:
-    state = health.State(seen=frozenset({"a:stale"}), filed={"a:stale": NOW})
-    path = tmp_path / "state.json"
-    health.save_state(path, state)
-    assert health.load_state(path) == state
-    assert health.load_state(tmp_path / "missing.json") == health.State()
+    assert not health.report([STALE])
 
 
 def test_ssh_timeout_is_a_problem_not_a_crash(monkeypatch: pytest.MonkeyPatch) -> None:

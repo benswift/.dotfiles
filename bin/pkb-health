@@ -26,17 +26,15 @@ nothing). Config format:
     expect = "^[0-9]{3}$"        # regex against stdout; or expect_empty = true
     ignore = ["logrotate"]       # lines dropped before an expect_empty check
 
-Problems reach Ben through bin/oncall, keyed `health:<problem>`, like every
-other job failure: a problem seen on two runs in a row files a task (which
-pages), a problem that persists is filed again each REARM so oncall re-pages
-daily, and a filed problem that clears deletes its task. The full result goes
-to stdout, which wiz keeps in the health workflow's log.
+Every problem is reported to bin/oncall at every run, keyed `health:<problem>`,
+like every other job failure. oncall files a task (which pages) for one seen
+on two runs in a row, adds to it daily while it lasts, and deletes it once the
+problem is no longer reported. The full result goes to stdout, which wiz keeps
+in the health workflow's log.
 """
 
 from __future__ import annotations
 
-import json
-import os
 import re
 import subprocess
 import sys
@@ -46,7 +44,6 @@ from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
 
-REARM = timedelta(hours=24)
 MIN_GRACE = timedelta(minutes=30)
 KEY_PREFIX = "health:"
 ITERATIONS = 50
@@ -59,15 +56,6 @@ SPAN_UNITS = {
     "d": 86400,
     "w": 604800,
 }
-
-
-def state_path() -> Path:
-    """Machine-local state: last run's problems and when each was filed."""
-    return (
-        Path(os.environ.get("PKB_HEALTH_STATE", "~/.local/state/pkb-health"))
-        .expanduser()
-        .joinpath("state.json")
-    )
 
 
 @dataclass(frozen=True)
@@ -105,12 +93,6 @@ class SshCheck:
 class Config:
     units: tuple[str, ...] = ()
     hosts: dict[str, tuple[SshCheck, ...]] = field(default_factory=dict)
-
-
-@dataclass(frozen=True)
-class State:
-    seen: frozenset[str] = frozenset()
-    filed: dict[str, datetime] = field(default_factory=dict)
 
 
 def load_config(path: Path) -> Config:
@@ -342,44 +324,6 @@ def render(problems: list[Problem], n_units: int, n_checks: int) -> str:
     )
 
 
-def plan(
-    problems: list[Problem], state: State, now: datetime
-) -> tuple[list[Problem], list[str]]:
-    """What to file (seen last run too, and not filed within REARM) and which
-    filed keys to clear (no longer a problem)."""
-    to_file = [
-        p
-        for p in problems
-        if p.key in state.seen
-        and (p.key not in state.filed or now - state.filed[p.key] >= REARM)
-    ]
-    current = {p.key for p in problems}
-    return to_file, [key for key in state.filed if key not in current]
-
-
-def load_state(path: Path) -> State:
-    if not path.exists():
-        return State()
-    data = json.loads(path.read_text())
-    return State(
-        seen=frozenset(data["seen"]),
-        filed={k: datetime.fromisoformat(v) for k, v in data["filed"].items()},
-    )
-
-
-def save_state(path: Path, state: State) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(
-            {
-                "seen": sorted(state.seen),
-                "filed": {k: v.isoformat() for k, v in sorted(state.filed.items())},
-            },
-            indent=2,
-        )
-    )
-
-
 def oncall(*args: str, body: str = "") -> bool:
     """Run bin/oncall; -n leaves sharing to wiz due, which syncs around the
     workflow."""
@@ -395,30 +339,30 @@ def oncall(*args: str, body: str = "") -> bool:
     return result.returncode == 0
 
 
-def report(problems: list[Problem], state: State, now: datetime) -> tuple[State, bool]:
-    """File and clear through oncall; the new state records only what worked,
-    so a failed call is retried next run."""
-    to_file, to_clear = plan(problems, state, now)
-    filed = dict(state.filed)
+def report(problems: list[Problem]) -> bool:
+    """Hand every problem to oncall, which files one on its second run in a
+    row, then clear the ones no longer seen."""
     ok = True
-    for p in to_file:
+    keys = [KEY_PREFIX + p.key for p in problems]
+    for p, key in zip(problems, keys, strict=True):
         body = (
             f"{p.message}\n\nFound by the anu vault's health workflow (bin/pkb-health); "
             "each run's log is under ~/.local/state/wiz/logs/anu/health/."
         )
-        key = KEY_PREFIX + p.key
-        if oncall(
-            "file", "-n", "-t", "oncall", "-p", p.message, key, p.message, body=body
-        ):
-            filed[p.key] = now
-        else:
-            ok = False
-    for key in to_clear:
-        if oncall("clear", "-n", KEY_PREFIX + key):
-            del filed[key]
-        else:
-            ok = False
-    return State(seen=frozenset(p.key for p in problems), filed=filed), ok
+        ok &= oncall(
+            "file",
+            "-n",
+            "-t",
+            "oncall",
+            "-c",
+            "2",
+            "-p",
+            p.message,
+            key,
+            p.message,
+            body=body,
+        )
+    return oncall("keep", "-n", KEY_PREFIX, *keys) and ok
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -434,9 +378,7 @@ def main(argv: list[str] | None = None) -> int:
         problems += evaluate_unit(name, schedule, status, now)
     for host, checks in config.hosts.items():
         problems += check_host(host, checks)
-    path = state_path()
-    state, ok = report(problems, load_state(path), now)
-    save_state(path, state)
+    ok = report(problems)
     print(
         render(problems, len(config.units), sum(len(c) for c in config.hosts.values()))
     )

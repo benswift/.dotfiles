@@ -1,39 +1,55 @@
 #!/usr/bin/env bash
 # oncall: file, add to and clear the anu vault's tasks for something that needs
 # Ben: a failed job or a sweep's finding. Every job that reaches Ben through
-# the vault goes through here (unit-oncall, launchd-run, the comp4020 sweeps),
-# so they share one dedup and one pager.
+# the vault goes through here (unit-oncall, launchd-run, wiz-due, pkb-health,
+# ci-sweep, the comp4020 sweeps), so they share one dedup and one pager, and
+# none keeps a debounce of its own: a caller reports what it sees every time
+# it sees it, and says when it has cleared.
 #
-#   oncall file [-t tag]... [-p page] [-q|-a] [-n] <key> <title>   # body on stdin
+#   oncall file [-t tag]... [-p page] [-q|-a] [-c N] [-n] <key> <title>   # body on stdin
 #   oncall clear [-n] <key>
+#   oncall keep [-n] <prefix> [key...]
 #
-# KEY is the task's `unit` field: a systemd unit, a launchd job or a sweep. While
-# a task with the key is open, `file` appends the body to it (`wiz add -once`)
-# instead of filing another, from any host: the vault, not a per-host marker,
-# says what is open. Callers keep their own debounce (whether a repeat is worth
-# writing at all); this owns what a write does. It prints the task's path.
+# KEY is the task's `unit` field: a systemd unit, a launchd job, a workflow, a
+# sweep. `file` writes at most one task per key: it adds the body to the key's
+# open task (`wiz add -once`) rather than filing another. It prints the task's
+# path when it writes.
 #
-# PAGE: a new task pages (notify-pushover, under `mise exec` for the credentials
-# in the untracked mise env), with -p's text or the body's last three lines. An
-# append pages only once the key's last page is REARM_HOURS old, so a failure
-# that persists re-pages daily onto one task. -a pages every append (a sweep
-# whose every write is a new finding); -q never pages. Pages are capped
-# across keys, PUSH_CAP per PUSH_WINDOW_MIN, then one page saying so and silence
-# for the window, since whole families of units fail together; the cap needs
-# flock, so on macOS every page goes. A page is best effort: the task is the
-# record, the page only the nudge towards it. When the task can't be filed (the
-# vault is locked or broken, or this host doesn't have it, as watson doesn't),
-# the page is the only word of the failure, so it goes whatever -q says, once
-# per REARM_HOURS, and oncall exits 1.
+# REPEATS: a key this host reported within the last REARM_HOURS writes nothing
+# more, so a job failing every 15 minutes writes once a day, each time adding
+# to the one task and paging again. -a writes and pages every call, for a
+# sweep whose every call is a new finding.
+#
+# -c N waits for the Nth call in a row, with no `clear` between, before the
+# first write: for a job whose one-off failures recover by themselves.
+#
+# PAGE: every write pages (notify-pushover, under `mise exec` for the
+# credentials in the untracked mise env), with -p's text or the body's last
+# three lines; -q never pages. Pages are capped across keys, PUSH_CAP per
+# PUSH_WINDOW_MIN, then one page saying so and silence for the window, since
+# whole families of units fail together; the cap needs flock, so on macOS every
+# page goes. A page is best effort: the task is the record, the page only the
+# nudge towards it. When the task can't be filed (the vault is locked or
+# broken, or this host doesn't have it, as watson doesn't), the page is the
+# only word of the failure, so it goes whatever -q says, once per REARM_HOURS;
+# oncall exits 1, and the next call tries to file again.
 #
 # TAGS: always bot, plus each -t.
 #
 # SYNC: each write is shared with `wiz sync`, best effort, unless -n leaves it
 # for the vault's scheduled sync (launchd jobs, which may have no ssh agent).
 #
-# `clear` deletes every open task with the key (wiz remove refuses, deleting
-# none, while anything links to one), so a task Ben wrote himself is never
-# touched, and forgets the key's last page.
+# `clear` forgets the key and deletes every open task with it (wiz remove
+# refuses, deleting none, while anything links to one), so a task Ben wrote
+# himself is never touched. `keep` clears every key that starts with the
+# prefix and isn't named: a caller that reports a set of problems files each,
+# then keeps them, and whatever it no longer sees is cleared. The vault says
+# which tasks are open, from whichever host filed them, so a prefix that
+# several hosts report under needs the host in it.
+#
+# STATE: $XDG_STATE_HOME/oncall/<key>.filed (when this host last wrote or paged
+# for the key) and <key>.count (-c's calls so far), each with the key on its
+# second line. Losing it costs one early repeat.
 #
 # Bash 3.2 and BSD date: launchd-run calls this on macOS.
 
@@ -52,8 +68,9 @@ mkdir -p "$STATE"
 say() { printf '[%s] %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$*" >>"$LOG"; }
 
 usage() {
-    echo "usage: oncall file [-t tag]... [-p page] [-q|-a] [-n] <key> <title> < body" >&2
+    echo "usage: oncall file [-t tag]... [-p page] [-q|-a] [-c N] [-n] <key> <title> < body" >&2
     echo "       oncall clear [-n] <key>" >&2
+    echo "       oncall keep [-n] <prefix> [key...]" >&2
     exit 2
 }
 
@@ -61,6 +78,12 @@ usage() {
 open_tasks() {
     wiz query anu -json "type == \"task\" && unit == \"$1\" && status == \"open\"" 2>>"$LOG" |
         jq -r '.[].path' 2>>"$LOG"
+}
+
+# The keys of the open tasks whose key starts with the prefix, one per line.
+open_keys() {
+    wiz query anu -json "type == \"task\" && unit.startsWith(\"$1\") && status == \"open\"" 2>>"$LOG" |
+        jq -r '.[].fields.unit' 2>>"$LOG"
 }
 
 share() { # <message> <path>...
@@ -122,38 +145,66 @@ tags="bot"
 page_text=""
 quiet=""
 always=""
+after=1
 local_only=""
-while getopts "t:p:qan" opt; do
+while getopts "t:p:qac:n" opt; do
     case "$opt" in
     t) tags="$tags,$OPTARG" ;;
     p) page_text="$OPTARG" ;;
     q) quiet=1 ;;
     a) always=1 ;;
+    c) after="$OPTARG" ;;
     n) local_only=1 ;;
     *) usage ;;
     esac
 done
 shift $((OPTIND - 1))
+[[ "$after" =~ ^[1-9][0-9]*$ ]] || usage
 
 key="${1:-}"
-[[ -n "$key" && "$key" != *[\\\"]* ]] || usage
-paged="$STATE/$(printf '%s' "$key" | tr '/' '_').paged"
+[[ -n "$key" && "$key" != *[\\\"]* && "$key" != *$'\n'* ]] || usage
+
+# The state files of a key.
+stamp_of() { printf '%s/%s.filed' "$STATE" "$(printf '%s' "$1" | tr '/' '_')"; }
+count_of() { printf '%s/%s.count' "$STATE" "$(printf '%s' "$1" | tr '/' '_')"; }
+
+clear() { # <key>
+    local key="$1" tasks=() task
+    rm -f "$(count_of "$key")" "$(stamp_of "$key")"
+    while IFS= read -r task; do
+        [[ -n "$task" ]] && tasks+=("$task")
+    done < <(open_tasks "$key")
+    ((${#tasks[@]})) || return 0
+    if ! wiz remove "${tasks[@]/#/anu:}" >/dev/null 2>>"$LOG"; then
+        say "$key: recovered, but FAILED to delete ${tasks[*]}"
+        return 0
+    fi
+    say "$key: recovered; deleted ${tasks[*]}"
+    [[ -n "$local_only" ]] || share "oncall: $key recovered" "${tasks[@]}"
+}
 
 case "$action" in
 clear)
     [[ $# -eq 1 ]] || usage
-    rm -f "$paged"
-    tasks=()
-    while IFS= read -r task; do
-        [[ -n "$task" ]] && tasks+=("$task")
-    done < <(open_tasks "$key")
-    ((${#tasks[@]})) || exit 0
-    if ! wiz remove "${tasks[@]/#/anu:}" >/dev/null 2>>"$LOG"; then
-        say "$key: recovered, but FAILED to delete ${tasks[*]}"
-        exit 0
-    fi
-    say "$key: recovered; deleted ${tasks[*]}"
-    [[ -n "$local_only" ]] || share "oncall: $key recovered" "${tasks[@]}"
+    clear "$key"
+    exit 0
+    ;;
+keep)
+    prefix="$key"
+    shift
+    # Keys with a task open, and those still counting towards -c.
+    {
+        open_keys "$prefix"
+        for file in "$STATE"/*.count; do
+            [[ -f "$file" ]] && sed -n 2p "$file"
+        done
+    } | sort -u | while IFS= read -r known; do
+        [[ -n "$known" && "$known" == "$prefix"* ]] || continue
+        for kept in "$@"; do
+            [[ "$kept" == "$known" ]] && continue 2
+        done
+        clear "$known"
+    done
     exit 0
     ;;
 file) [[ $# -eq 2 ]] || usage ;;
@@ -162,19 +213,42 @@ esac
 
 title="$2"
 body="$(cat)"
+stamp="$(stamp_of "$key")"
+now="$(date +%s)"
+
+if ((after > 1)); then
+    count_file="$(count_of "$key")"
+    count="$(sed -n 1p "$count_file" 2>/dev/null)"
+    [[ "$count" =~ ^[0-9]+$ ]] || count=0
+    count=$((count + 1))
+    printf '%s\n%s\n' "$count" "$key" >"$count_file"
+    if ((count < after)); then
+        say "$key: $count of $after in a row; nothing written yet"
+        exit 0
+    fi
+fi
+
+# What this host last did for the key: wrote its task (filed), or paged
+# because it couldn't (unfiled).
+last=0
+state=""
+[[ -f "$stamp" ]] && read -r last state <"$stamp"
+[[ "$last" =~ ^[0-9]+$ ]] || last=0
+fresh=""
+((now - last < REARM_HOURS * 3600)) && fresh=1
+if [[ -n "$fresh" && "$state" == filed && -z "$always" ]]; then
+    say "$key: again within ${REARM_HOURS}h; nothing written"
+    exit 0
+fi
+
 was_open="$(open_tasks "$key" | head -1)"
 if ! task="$(printf '%s\n' "$body" | wiz add anu task -json \
     -once "unit == \"$key\" && status == \"open\"" \
     -title "$title" -set status=open -set "tags=[$tags]" -set "unit=$key" 2>>"$LOG" |
     jq -r '.paths[0]')" || [[ -z "$task" || "$task" == null ]]; then
     say "$key: FAILED to file a task --- the caller's log is the only record"
-    # The page is then all that reaches Ben, so -q doesn't silence it. One
-    # that keeps failing to file pages once per REARM_HOURS.
-    now="$(date +%s)"
-    last="$(cat "$paged" 2>/dev/null || echo 0)"
-    [[ "$last" =~ ^[0-9]+$ ]] || last=0
-    if ((now - last >= REARM_HOURS * 3600)); then
-        echo "$now" >"$paged"
+    if [[ -z "$fresh" ]]; then
+        printf '%s unfiled\n%s\n' "$now" "$key" >"$stamp"
         page "oncall: $key (no task filed)" "$title
 No task could be filed from $(hostname -s); see $LOG there.
 $(printf '%s\n' "$body" | tail -3)"
@@ -188,13 +262,13 @@ else
 fi
 printf '%s\n' "$task"
 
-# Page before sharing, which reaches the network and can be slow.
-now="$(date +%s)"
-last="$(cat "$paged" 2>/dev/null || echo 0)"
-[[ "$last" =~ ^[0-9]+$ ]] || last=0
-if [[ -z "$quiet" ]] && { [[ -z "$was_open" || -n "$always" ]] || ((now - last >= REARM_HOURS * 3600)); }; then
-    echo "$now" >"$paged"
-    page "oncall: $key" "${page_text:-$(printf '%s\n' "$body" | tail -3)}"
+# Page before sharing, which reaches the network and can be slow. A write
+# that follows a fresh unfiled page was paged then.
+if [[ -z "$fresh" || -n "$always" ]]; then
+    printf '%s filed\n%s\n' "$now" "$key" >"$stamp"
+    [[ -n "$quiet" ]] || page "oncall: $key" "${page_text:-$(printf '%s\n' "$body" | tail -3)}"
+else
+    printf '%s filed\n%s\n' "$last" "$key" >"$stamp"
 fi
 
 [[ -n "$local_only" ]] || share "oncall: $title" "$task"

@@ -6,8 +6,8 @@
 """Run bin/oncall, and unit-oncall's and launchd-run's use of it, against the
 real wiz.
 
-A failure files one task per key and adds to it while it is open; a success
-deletes the open tasks through wiz remove. The anu vault is
+A failure files one task per key, and adds to it once a day while it lasts; a
+success deletes the open tasks through wiz remove. The anu vault is
 tests/fixtures/todo/anu, whose two backup.service tasks stand in for a job that
 failed twice before oncall kept one task per key. Pages go to a stub mise in
 the test's HOME. Like test_todo_wiz.py, this stays local: CI can't build the
@@ -93,6 +93,18 @@ def oncall_log(env: dict[str, str]) -> str:
     return (Path(env["XDG_STATE_HOME"]) / "oncall" / "oncall.log").read_text()
 
 
+def stamp(env: dict[str, str], key: str) -> Path:
+    """Where oncall records when this host last reported the key."""
+    return Path(env["XDG_STATE_HOME"]) / "oncall" / f"{key}.filed"
+
+
+def reported(env: dict[str, str], key: str, at: int = 0) -> None:
+    """Have this host on record as reporting the key, at an epoch second
+    (by default long enough ago to report again)."""
+    stamp(env, key).parent.mkdir(parents=True, exist_ok=True)
+    stamp(env, key).write_text(f"{at} filed\n{key}\n")
+
+
 def bot_tasks(vault: Path) -> list[Path]:
     return sorted((vault / "tasks").glob("*-backup-failed.md"))
 
@@ -140,11 +152,7 @@ def test_unit_oncall_keeps_tasks_something_links_to(
 
 
 def launchd_run_recover(home: Path, env: dict[str, str]) -> str:
-    """Run a succeeding job after a recorded failure, as launchd would,
-    returning oncall's log."""
-    state = Path(env["XDG_STATE_HOME"]) / "launchd-run"
-    state.mkdir(parents=True)
-    (state / f"{UNIT}.failed").write_text("first failure\n")
+    """Run a succeeding job, as launchd would, returning oncall's log."""
     run(
         {**env, "HOME": str(home)},
         str(ROOT / "bin" / "launchd-run"),
@@ -191,22 +199,22 @@ def oncall_file(env: dict[str, str], home: Path, body: str, *args: str) -> str:
     ).stdout.strip()
 
 
-def test_oncall_adds_to_the_open_task_and_pages_once(
+def test_oncall_writes_once_a_day_onto_one_task(
     anu: tuple[Path, dict[str, str]], home: Path, tmp_path: Path
 ) -> None:
     vault, env = anu
     title = "sweep.service failed on weddle"
-    first = oncall_file(
-        env, home, "First failure.", "-t", "oncall", "sweep.service", title
-    )
-    again = oncall_file(
-        env, home, "Second failure.", "-t", "oncall", "sweep.service", title
-    )
-    assert first == again
+    args = ("-t", "oncall", "sweep.service", title)
+    first = oncall_file(env, home, "First failure.", *args)
+    assert oncall_file(env, home, "Minutes later.", *args) == ""
+    assert len(pages(tmp_path)) == 1
+    reported(env, "sweep.service")
+    assert oncall_file(env, home, "A day on.", *args) == first
+    assert oncall_file(env, home, "Soon after.", *args) == ""
     text = (vault / first).read_text()
     assert "tags: [bot, oncall]" in text or "- oncall" in text
-    assert text.rstrip().endswith("First failure.\n\nSecond failure.")
-    assert len(pages(tmp_path)) == 1
+    assert text.rstrip().endswith("First failure.\n\nA day on.")
+    assert len(pages(tmp_path)) == 2
     git = ("git", "-C", str(vault))
     assert run(env, *git, "status", "--porcelain") == ""
     assert run(env, *git, "rev-parse", "HEAD") == run(
@@ -214,15 +222,44 @@ def test_oncall_adds_to_the_open_task_and_pages_once(
     )
 
 
-def test_oncall_pages_an_append_once_the_last_page_is_a_day_old(
+def test_oncall_waits_for_the_nth_call_in_a_row(
     anu: tuple[Path, dict[str, str]], home: Path, tmp_path: Path
 ) -> None:
-    _, env = anu
-    oncall_file(env, home, "First.", "-n", "sweep.service", "sweep failed")
-    (Path(env["XDG_STATE_HOME"]) / "oncall" / "sweep.service.paged").write_text("0\n")
-    oncall_file(env, home, "A day on.", "-n", "sweep.service", "sweep failed")
-    oncall_file(env, home, "Soon after.", "-n", "sweep.service", "sweep failed")
-    assert len(pages(tmp_path)) == 2
+    vault, env = anu
+    args = ("-n", "-c", "3", "mail.service", "mail failed")
+    for _ in range(2):
+        assert oncall_file(env, home, "A blip.", *args) == ""
+    run(
+        {**env, "HOME": str(home)},
+        str(ROOT / "bin" / "oncall"),
+        "clear",
+        "mail.service",
+    )
+    for _ in range(2):
+        assert oncall_file(env, home, "Another.", *args) == ""
+    assert pages(tmp_path) == []
+    task = oncall_file(env, home, "The third.", *args)
+    assert (vault / task).read_text().rstrip().endswith("The third.")
+    assert len(pages(tmp_path)) == 1
+
+
+def test_oncall_keep_clears_the_keys_no_longer_reported(
+    anu: tuple[Path, dict[str, str]], home: Path
+) -> None:
+    vault, env = anu
+    oncall = str(ROOT / "bin" / "oncall")
+    env = {**env, "HOME": str(home)}
+    tasks = {
+        key: oncall_file(env, home, "Broken.", "-n", "-q", key, f"{key} is broken")
+        for key in ("health:a", "health:b", "ci:a")
+    }
+    oncall_file(env, home, "Once.", "-n", "-c", "2", "health:c", "health:c is broken")
+    run(env, oncall, "keep", "-n", "health:", "health:b")
+    assert not (vault / tasks["health:a"]).exists()
+    assert (vault / tasks["health:b"]).exists()
+    assert (vault / tasks["ci:a"]).exists()
+    # health:c's count went too, so its next report is the first again.
+    assert oncall_file(env, home, "Again.", "-n", "-c", "2", "health:c", "x") == ""
 
 
 def test_oncall_quiet_files_without_paging(
@@ -241,7 +278,7 @@ def test_oncall_pages_when_it_cannot_file_the_task(
 ) -> None:
     """A host without the anu vault (watson) still gets word to Ben, even for
     a quiet key, and once per re-arm."""
-    _, env = anu
+    vault, env = anu
     (tmp_path / "vaults.toml").write_text("[vaults]\n")
     for body in ("First failure.", "Second failure."):
         result = subprocess.run(
@@ -263,6 +300,11 @@ def test_oncall_pages_when_it_cannot_file_the_task(
     assert len(pages(tmp_path)) == 1
     assert "(no task filed)" in pages(tmp_path)[0]
     assert "FAILED to file a task" in oncall_log(env)
+    # Once the vault is back the next report files, without a second page.
+    (tmp_path / "vaults.toml").write_text(f'[vaults]\nanu = "{vault}"\n')
+    task = oncall_file(env, home, "Third failure.", "-n", "wiz-due", "wiz-due failed")
+    assert (vault / task).exists()
+    assert len(pages(tmp_path)) == 1
 
 
 def test_oncall_always_pages_each_finding_onto_one_task(
@@ -275,43 +317,63 @@ def test_oncall_always_pages_each_finding_onto_one_task(
     assert len(pages(tmp_path)) == 2
 
 
-def test_unit_oncall_rearm_adds_to_the_open_task(
+def test_unit_oncall_adds_to_the_open_task_a_day_on(
     anu: tuple[Path, dict[str, str]], home: Path, tmp_path: Path
 ) -> None:
     """A unit still failing a day after its first failure re-pages onto its
-    open task rather than filing a second."""
+    open task rather than filing a second; failures in between write nothing."""
     vault, env = anu
     env = {**env, "HOME": str(home)}
     unit = "daily.service"
-    run(env, str(ROOT / "bin" / "unit-oncall"), "fail", unit)
-    marker = Path(env["XDG_STATE_HOME"]) / "unit-oncall" / f"{unit}.failed"
-    marker.write_text("first failure 2026-01-01T00:00:00+11:00\n")
-    (Path(env["XDG_STATE_HOME"]) / "oncall" / f"{unit}.paged").write_text("0\n")
-    run(env, str(ROOT / "bin" / "unit-oncall"), "fail", unit)
+    fail = (str(ROOT / "bin" / "unit-oncall"), "fail", unit)
+    run(env, *fail)
+    run(env, *fail)
+    reported(env, unit)
+    run(env, *fail)
     tasks = sorted((vault / "tasks").glob("*-daily-service-failed*.md"))
     assert len(tasks) == 1
     assert tasks[0].read_text().count("Filed automatically by unit-oncall") == 2
     assert len(pages(tmp_path)) == 2
 
 
-def test_unit_oncall_quiet_first_pages_on_the_second_failure_in_a_row(
+def test_unit_oncall_quiet_first_waits_for_the_second_failure_in_a_row(
     anu: tuple[Path, dict[str, str]], home: Path, tmp_path: Path
 ) -> None:
     vault, env = anu
     env = {**env, "HOME": str(home), "QUIET_FIRST": "1"}
     unit = "mail.service"
     fail = (str(ROOT / "bin" / "unit-oncall"), "fail", unit)
+    tasks = lambda: sorted((vault / "tasks").glob("*-mail-service-failed*.md"))
     run(env, *fail)
-    assert pages(tmp_path) == []
     run(env, str(ROOT / "bin" / "unit-oncall"), "clear", unit)
     run(env, *fail)
-    assert pages(tmp_path) == []
+    assert pages(tmp_path) == [] and tasks() == []
     run(env, *fail)
     run(env, *fail)
     assert len(pages(tmp_path)) == 1
-    tasks = sorted((vault / "tasks").glob("*-mail-service-failed*.md"))
-    assert len(tasks) == 1
-    assert tasks[0].read_text().count("Filed automatically by unit-oncall") == 2
+    assert len(tasks()) == 1
+
+
+def test_launchd_run_reports_the_third_failure_in_a_row(
+    anu: tuple[Path, dict[str, str]], home: Path, tmp_path: Path
+) -> None:
+    vault, env = anu
+    env = {**env, "HOME": str(home)}
+    job = "push-to-weddle"
+    tasks = lambda: sorted((vault / "tasks").glob("*-push-to-weddle-failed*.md"))
+    for expected in (0, 0, 1, 1):
+        result = subprocess.run(
+            [str(ROOT / "bin" / "launchd-run"), job, "--", "false"],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        assert result.returncode == 1
+        assert len(tasks()) == expected
+    assert len(pages(tmp_path)) == 1
+    run(env, str(ROOT / "bin" / "launchd-run"), job, "--", "true")
+    assert tasks() == []
 
 
 if __name__ == "__main__":

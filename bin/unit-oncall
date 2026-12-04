@@ -13,37 +13,24 @@
 #   OnFailure=unit-oncall@%n.service
 #   OnSuccess=unit-oncall-clear@%n.service
 #
-# Usage: unit-oncall fail  <unit>   # file a task (deduped, see below)
-#        unit-oncall clear <unit>   # the unit succeeded; re-arm and delete its tasks
+# Usage: unit-oncall fail  <unit>   # report the failure
+#        unit-oncall clear <unit>   # the unit succeeded; delete its task
 #
-# DEDUP: a unit that fails every 15 minutes must not write 96 times a day. The
-# first failure files a task and drops a marker; later failures append to the
-# marker instead. A marker older than REARM_HOURS writes again, so a failure
-# that outlives a day re-pages rather than going quiet. A success clears it and
-# deletes the open task: a recovered failure is machine output, which belongs
-# in the journal and git history, not among Ben's tasks.
+# Filing, paging, deduplication and deleting are bin/oncall's, shared with
+# launchd-run and the sweeps: a unit that fails every 15 minutes writes once a
+# day onto one task, and a success deletes it, since a recovered failure is
+# machine output, which belongs in the journal and git history, not among Ben's
+# tasks. This script finds the failed run.
 #
-# QUIET_FIRST=1 files the first failure without paging and pages on the second
-# in a row, for a frequent job whose one-off failures recover on the next run
-# (mail-pull). Set it in a drop-in on this unit's instance, e.g.
+# QUIET_FIRST=1 waits for the second failure in a row, for a frequent job
+# whose one-off failures recover on the next run (mail-pull). Set it in a
+# drop-in on this unit's instance, e.g.
 # unit-oncall@mail-pull.service.service.d/quiet-first.conf.
-#
-# Filing, paging and deleting are bin/oncall's, shared with launchd-run and the
-# comp4020 sweeps: it appends to the unit's open task rather than filing a
-# second, and caps pages across units. This script finds the failed run.
 
 set -euo pipefail
 
-STATE="${XDG_STATE_HOME:-$HOME/.local/state}/unit-oncall"
-LOG="$STATE/unit-oncall.log"
 JOURNAL_LINES="${JOURNAL_LINES:-40}"
-REARM_HOURS="${REARM_HOURS:-24}"
 QUIET_FIRST="${QUIET_FIRST:-}"
-second=""
-
-mkdir -p "$STATE"
-
-say() { printf '[%s] %s\n' "$(date -Is)" "$*" >>"$LOG"; }
 
 usage() {
     echo "usage: unit-oncall (fail|clear) <unit>" >&2
@@ -53,56 +40,12 @@ usage() {
 [[ $# -eq 2 ]] || usage
 action="$1"
 unit="$2"
-marker="$STATE/${unit}.failed"
 
 case "$action" in
-clear)
-    if [[ -f "$marker" ]]; then
-        rm -f "$marker"
-        say "$unit: recovered; marker cleared"
-    fi
-
-    oncall clear "$unit"
-    exit 0
-    ;;
+clear) exec oncall clear "$unit" ;;
 fail) ;;
 *) usage ;;
 esac
-
-# Marker still fresh? Record the repeat and stay quiet.
-#
-# Age comes from the first-failure line inside the marker, not the file's mtime:
-# the repeat below appends, which bumps mtime, so an mtime-based age resets to
-# zero on every failure and a unit failing more often than REARM_HOURS never
-# re-arms. That is exactly the case the re-arm exists for --- a daily unit
-# crossed 24h between firings and re-filed, while an hourly one stayed quiet
-# under a single todo from its first failure. Fall back to mtime if the line is
-# missing or unparseable: re-arming late beats dying in the OnFailure= handler.
-if [[ -f "$marker" ]]; then
-    first_ts="$(sed -n '1s/^first failure //p' "$marker")"
-    first_s=""
-    # Test for emptiness before parsing: `date -d ""` succeeds and yields
-    # midnight today, which would read as a fresh marker and suppress the
-    # re-arm --- the opposite of the fallback's intent.
-    if [[ -n "$first_ts" ]]; then
-        first_s="$(date -d "$first_ts" +%s 2>/dev/null || true)"
-    fi
-    if [[ -z "$first_s" ]]; then
-        first_s="$(stat -c %Y "$marker")"
-    fi
-    age_h=$((($(date +%s) - first_s) / 3600))
-    if [[ $age_h -lt $REARM_HOURS ]]; then
-        if [[ -z "$QUIET_FIRST" ]] || grep -q '^paged ' "$marker"; then
-            printf 'repeat failure %s\n' "$(date -Is)" >>"$marker"
-            say "$unit: repeat failure (${age_h}h since first, under ${REARM_HOURS}h re-arm); no new todo"
-            exit 0
-        fi
-        second=1
-        say "$unit: failed twice in a row; paging"
-    else
-        say "$unit: still failing ${age_h}h on; re-arming"
-    fi
-fi
 
 # Which run failed, and how. Neither `systemctl show` nor the MONITOR_* variables
 # systemd hands an OnFailure= handler can say: both read the unit's live state
@@ -161,7 +104,7 @@ if [[ -z "$tail_out" ]]; then
     tail_label="last $JOURNAL_LINES journal lines"
 fi
 
-title="$unit failed on weddle (result=$result, exit=$status) --- check the journal"
+title="$unit failed on $(hostname -s) (result=$result, exit=$status) --- check the journal"
 description="$(
     cat <<EOF
 Filed automatically by unit-oncall at $(date -Is).
@@ -188,20 +131,9 @@ own_output="$(
         tail -3 || true
 )"
 
-quiet=()
-[[ -n "$QUIET_FIRST" && ! -f "$marker" ]] && quiet=(-q)
+after=1
+[[ -n "$QUIET_FIRST" ]] && after=2
 
-if printf '%s\n' "$description" | oncall file -t oncall "${quiet[@]}" \
+printf '%s\n' "$description" | oncall file -t oncall -c "$after" \
     -p "$(printf 'result=%s exit=%s\n%s' "$result" "$status" "$own_output")" \
-    "$unit" "$title" >/dev/null; then
-    if [[ -z "$second" ]]; then
-        printf 'first failure %s\n' "$(date -Is)" >"$marker"
-    fi
-    if ((${#quiet[@]} == 0)); then
-        printf 'paged %s\n' "$(date -Is)" >>"$marker"
-    fi
-    say "$unit: filed (see oncall.log)"
-else
-    say "$unit: FAILED to file a task --- the journal is the only record"
-    exit 1
-fi
+    "$unit" "$title" >/dev/null
