@@ -74,6 +74,10 @@ usage() {
     exit 2
 }
 
+# Whether this host has the vault at all. One without it (watson) has no
+# tasks to clear, and files by paging.
+has_vault() { wiz path anu >/dev/null 2>&1; }
+
 # The open tasks with the key, one path per line.
 open_tasks() {
     wiz query anu -json "type == \"task\" && unit == \"$1\" && status == \"open\"" 2>>"$LOG" |
@@ -171,6 +175,7 @@ count_of() { printf '%s/%s.count' "$STATE" "$(printf '%s' "$1" | tr '/' '_')"; }
 clear() { # <key>
     local key="$1" tasks=() task
     rm -f "$(count_of "$key")" "$(stamp_of "$key")"
+    has_vault || return 0
     while IFS= read -r task; do
         [[ -n "$task" ]] && tasks+=("$task")
     done < <(open_tasks "$key")
@@ -194,7 +199,7 @@ keep)
     shift
     # Keys with a task open, and those still counting towards -c.
     {
-        open_keys "$prefix"
+        ! has_vault || open_keys "$prefix"
         for file in "$STATE"/*.count; do
             [[ -f "$file" ]] && sed -n 2p "$file"
         done

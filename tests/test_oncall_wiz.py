@@ -300,6 +300,12 @@ def test_oncall_pages_when_it_cannot_file_the_task(
     assert len(pages(tmp_path)) == 1
     assert "(no task filed)" in pages(tmp_path)[0]
     assert "FAILED to file a task" in oncall_log(env)
+    # With no vault there is nothing to clear, and nothing to log about it.
+    before = oncall_log(env)
+    oncall = str(ROOT / "bin" / "oncall")
+    run({**env, "HOME": str(home)}, oncall, "clear", "-n", "push-to-weddle")
+    run({**env, "HOME": str(home)}, oncall, "keep", "-n", "wiz:")
+    assert oncall_log(env) == before
     # Once the vault is back the next report files, without a second page.
     (tmp_path / "vaults.toml").write_text(f'[vaults]\nanu = "{vault}"\n')
     task = oncall_file(env, home, "Third failure.", "-n", "wiz-due", "wiz-due failed")
