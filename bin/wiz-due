@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# wiz-due: what the scheduler runs on every host, each 15 minutes
+# (systemd/user/wiz-due.service, launchd/com.benswift.wiz-due.plist): the wiz
+# workflows due here, then a sync of every registered vault, with each failure
+# handed to bin/oncall under a key of its own, so one that persists doesn't
+# hide the next.
+#
+# KEYS, each with this host in it, as every host runs this:
+#   wiz:<host>:<vault>:<workflow>   a workflow that failed, or can't run here.
+#                                   wiz due names it at every poll until a run
+#                                   of it succeeds.
+#   wiz:<host>:<vault>              the vault's own trouble: it won't sync, or
+#                                   one of its workflow files can't be read.
+#                                   Reported on the second poll in a row, since
+#                                   a sync that fails once mostly works at the
+#                                   next.
+# A key no longer reported is cleared, which deletes its task.
+#
+# EXIT: 0 once every failure has gone to oncall, which pages by itself when it
+# can't file a task. Non-zero only when wiz gave nothing readable; the unit's
+# own failure path (unit-oncall, launchd-run) reports that.
+#
+# Bash 3.2: launchd runs this on macOS.
+
+set -uo pipefail
+
+host="$(hostname -s)"
+
+due="$(wiz due -all -json)"
+synced="$(wiz sync -all -json)"
+
+# Each key's problem as one line of JSON, its failures together.
+if ! problems="$(jq -c -n --arg host "$host" --argjson due "$due" --argjson synced "$synced" '
+    [$due.failures[] | {vault, workflow: (.workflow // ""), message}]
+    + [$synced.vaults[]
+        | select(.state != "shared" and .state != "up_to_date")
+        | {vault, workflow: "", message: (((.lines // []) + [.status]) | join("\n"))}]
+    | group_by([.vault, .workflow])[]
+    | .[0] as {$vault, $workflow}
+    | (map(.message) | unique | join("\n\n")) as $messages
+    | if $workflow == "" then {
+        key: "wiz:\($host):\($vault)",
+        title: "the \($vault) vault needs attention on \($host)",
+        after: 2,
+        body: "wiz sync \($vault) and wiz validate \($vault), on \($host), say more.\n\n\($messages)"
+      } else {
+        key: "wiz:\($host):\($vault):\($workflow)",
+        title: "\($vault):\($workflow) failed on \($host)",
+        after: 1,
+        body: "wiz run \($vault) \($workflow) runs it again; its logs are in ~/.local/state/wiz/logs/\($vault)/\($workflow)/ on \($host).\n\n\($messages)"
+      } end')"; then
+    echo "wiz-due: couldn't read what wiz due and wiz sync said:" >&2
+    printf '%s\n%s\n' "$due" "$synced" >&2
+    exit 1
+fi
+
+jq -r '.ran[] | "\(.vault):\(.workflow) \(.outcome)"' <<<"$due"
+
+keys=()
+while IFS= read -r problem; do
+    [[ -n "$problem" ]] || continue
+    key="$(jq -r .key <<<"$problem")"
+    keys+=("$key")
+    echo "FAILED $key"
+    jq -r .body <<<"$problem"
+    jq -r .body <<<"$problem" |
+        oncall file -t oncall -c "$(jq -r .after <<<"$problem")" \
+            "$key" "$(jq -r .title <<<"$problem")" >/dev/null ||
+        echo "wiz-due: oncall couldn't file a task for $key" >&2
+done <<<"$problems"
+
+oncall keep "wiz:$host:" ${keys[@]+"${keys[@]}"}

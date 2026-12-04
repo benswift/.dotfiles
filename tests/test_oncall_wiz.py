@@ -3,8 +3,8 @@
 # requires-python = ">=3.12"
 # dependencies = ["pytest", "pytest-xdist"]
 # ///
-"""Run bin/oncall, and unit-oncall's and launchd-run's use of it, against the
-real wiz.
+"""Run bin/oncall, and unit-oncall's, launchd-run's and wiz-due's use of it,
+against the real wiz.
 
 A failure files one task per key, and adds to it once a day while it lasts; a
 success deletes the open tasks through wiz remove. The anu vault is
@@ -374,6 +374,114 @@ def test_launchd_run_reports_the_third_failure_in_a_row(
     assert len(pages(tmp_path)) == 1
     run(env, str(ROOT / "bin" / "launchd-run"), job, "--", "true")
     assert tasks() == []
+
+
+NOTES_CONFIG = """format: 1
+name: notes
+sync:
+  commit: deferred
+default_role: anyone
+workflows:
+  open: workflows
+  admin: workflows/commands
+"""
+# Due at once, as it has never run, then not again for a year. It fails until
+# the file beside the vault exists.
+FLAKY = """---
+title: Flaky
+trigger: {schedule: "0 0 1 1 *"}
+command: sh -c 'test -e ../mended || { echo going wrong; exit 3; }'
+---
+"""
+
+
+@pytest.fixture
+def notes(
+    anu: tuple[Path, dict[str, str]], home: Path, tmp_path: Path
+) -> tuple[Path, dict[str, str]]:
+    """A second registered vault with a failing scheduled workflow, and the
+    environment the scheduler gives wiz-due."""
+    _, env = anu
+    env = {
+        **env,
+        "HOME": str(home),
+        "PATH": f"{ROOT / 'bin'}{os.pathsep}{env['PATH']}",
+        "WIZ_STATE": str(tmp_path / "wiz-state"),
+    }
+    vault, remote = tmp_path / "notes", tmp_path / "notes.git"
+    (vault / "workflows" / "commands").mkdir(parents=True)
+    shutil.copytree(FIXTURE / "_types", vault / "_types")
+    (vault / "mdbase.yaml").write_text(NOTES_CONFIG)
+    (vault / "workflows" / "commands" / "flaky.md").write_text(FLAKY)
+    run(env, "git", "init", "-q", "--bare", str(remote))
+    run(env, "git", "init", "-q", str(vault))
+    run(env, "git", "-C", str(vault), "add", ".")
+    run(env, "git", "-C", str(vault), "commit", "-q", "-m", "fixture")
+    run(env, "git", "-C", str(vault), "remote", "add", "origin", str(remote))
+    run(env, "git", "-C", str(vault), "push", "-q", "-u", "origin", "main")
+    with (tmp_path / "vaults.toml").open("a") as registry:
+        registry.write(f'notes = "{vault}"\n')
+    return vault, env
+
+
+def keyed(env: dict[str, str], key: str) -> list[str]:
+    """The open tasks with the key."""
+    return run(
+        env, "wiz", "query", "anu", f'unit == "{key}" && status == "open"'
+    ).splitlines()
+
+
+def test_wiz_due_keeps_a_task_for_a_failed_workflow_until_a_run_succeeds(
+    notes: tuple[Path, dict[str, str]], tmp_path: Path
+) -> None:
+    _, env = notes
+    wiz_due = str(ROOT / "bin" / "wiz-due")
+    key = f"wiz:{run(env, 'hostname', '-s')}:notes:flaky"
+    assert "FAILED " + key in run(env, wiz_due)
+    # The next poll has nothing to run, and the workflow is still broken.
+    run(env, wiz_due)
+    [task] = keyed(env, key)
+    assert "flaky failed on" in task
+    assert len(pages(tmp_path)) == 1
+    (tmp_path / "mended").touch()
+    run(env, "wiz", "run", "notes", "flaky")
+    run(env, wiz_due)
+    assert keyed(env, key) == []
+
+
+def test_wiz_due_reports_a_vault_that_wont_sync_on_the_second_poll(
+    notes: tuple[Path, dict[str, str]], tmp_path: Path
+) -> None:
+    vault, env = notes
+    wiz_due = str(ROOT / "bin" / "wiz-due")
+    (tmp_path / "mended").touch()
+    key = f"wiz:{run(env, 'hostname', '-s')}:notes"
+    remote = run(env, "git", "-C", str(vault), "remote", "get-url", "origin")
+    git = ("git", "-C", str(vault), "remote", "set-url", "origin")
+    run(env, *git, str(tmp_path / "gone.git"))
+    run(env, wiz_due)
+    assert keyed(env, key) == []
+    run(env, wiz_due)
+    assert len(keyed(env, key)) == 1
+    run(env, *git, remote)
+    run(env, wiz_due)
+    assert keyed(env, key) == []
+
+
+def test_wiz_due_fails_when_wiz_says_nothing_readable(
+    notes: tuple[Path, dict[str, str]], tmp_path: Path
+) -> None:
+    _, env = notes
+    (tmp_path / "vaults.toml").write_text("not toml")
+    result = subprocess.run(
+        [str(ROOT / "bin" / "wiz-due")],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "couldn't read what wiz due and wiz sync said" in result.stderr
 
 
 if __name__ == "__main__":
