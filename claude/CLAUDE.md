@@ -39,9 +39,11 @@ My terminal renders Markdown links: give URLs as `[text](url)`, not bare.
 
 Skills for writing tasks:
 
-- `ben:benswift-writer` --- drafting prose in my voice across registers
-  (messages/forums, technical posts/docs, op-eds/essays, scholarly papers, slide
-  decks)
+- `ben:writing-arc` --- planning a new piece of my own (blog post, op-ed,
+  essay, paper): thesis, arc, paragraph stubs and sources. I write those by
+  hand, so never draft their prose unless I ask
+- `ben:benswift-writer` --- drafting everything else in my voice (messages and
+  forums, technical docs, slide decks), and its registers for all my writing
 - `ben:deslop` --- repo-wide or file-level copyedit to strip AI tropes,
   Claudisms, and instruction-file bloat
 - `ben:jamesian` --- Christensen generative rhetoric revision (only when I ask
