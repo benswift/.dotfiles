@@ -236,6 +236,35 @@ def test_oncall_quiet_files_without_paging(
     assert pages(tmp_path) == []
 
 
+def test_oncall_pages_when_it_cannot_file_the_task(
+    anu: tuple[Path, dict[str, str]], home: Path, tmp_path: Path
+) -> None:
+    """A host without the anu vault (watson) still gets word to Ben, even for
+    a quiet key, and once per re-arm."""
+    _, env = anu
+    (tmp_path / "vaults.toml").write_text("[vaults]\n")
+    for body in ("First failure.", "Second failure."):
+        result = subprocess.run(
+            [
+                str(ROOT / "bin" / "oncall"),
+                "file",
+                "-q",
+                "-n",
+                "wiz-due",
+                "wiz-due failed",
+            ],
+            input=body,
+            capture_output=True,
+            text=True,
+            env={**env, "HOME": str(home)},
+            check=False,
+        )
+        assert result.returncode == 1
+    assert len(pages(tmp_path)) == 1
+    assert "(no task filed)" in pages(tmp_path)[0]
+    assert "FAILED to file a task" in oncall_log(env)
+
+
 def test_oncall_always_pages_each_finding_onto_one_task(
     anu: tuple[Path, dict[str, str]], home: Path, tmp_path: Path
 ) -> None:

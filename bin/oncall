@@ -21,7 +21,10 @@
 # across keys, PUSH_CAP per PUSH_WINDOW_MIN, then one page saying so and silence
 # for the window, since whole families of units fail together; the cap needs
 # flock, so on macOS every page goes. A page is best effort: the task is the
-# record, the page only the nudge towards it.
+# record, the page only the nudge towards it. When the task can't be filed (the
+# vault is locked or broken, or this host doesn't have it, as watson doesn't),
+# the page is the only word of the failure, so it goes whatever -q says, once
+# per REARM_HOURS, and oncall exits 1.
 #
 # TAGS: always bot, plus each -t.
 #
@@ -100,7 +103,7 @@ page() { # <title> <text>
     local title="$1" text="$2"
     if ((n == PUSH_CAP + 1)); then
         title="oncall: burst on $(hostname -s)"
-        text="More than $PUSH_CAP pages within ${PUSH_WINDOW_MIN}m; the rest of the window's are suppressed. Tasks are still being filed: see the bot section of \`todo\`."
+        text="More than $PUSH_CAP pages within ${PUSH_WINDOW_MIN}m; the rest of the window's are suppressed. Tasks are still being filed in the anu vault, tagged bot."
     elif ((n > PUSH_CAP + 1)); then
         say "page '$1' suppressed (page $n this ${PUSH_WINDOW_MIN}m window)"
         return 0
@@ -165,6 +168,17 @@ if ! task="$(printf '%s\n' "$body" | wiz add anu task -json \
     -title "$title" -set status=open -set "tags=[$tags]" -set "unit=$key" 2>>"$LOG" |
     jq -r '.paths[0]')" || [[ -z "$task" || "$task" == null ]]; then
     say "$key: FAILED to file a task --- the caller's log is the only record"
+    # The page is then all that reaches Ben, so -q doesn't silence it. One
+    # that keeps failing to file pages once per REARM_HOURS.
+    now="$(date +%s)"
+    last="$(cat "$paged" 2>/dev/null || echo 0)"
+    [[ "$last" =~ ^[0-9]+$ ]] || last=0
+    if ((now - last >= REARM_HOURS * 3600)); then
+        echo "$now" >"$paged"
+        page "oncall: $key (no task filed)" "$title
+No task could be filed from $(hostname -s); see $LOG there.
+$(printf '%s\n' "$body" | tail -3)"
+    fi
     exit 1
 fi
 if [[ -n "$was_open" ]]; then
