@@ -83,7 +83,7 @@ installed_rev() {
 ensure_checkout() {
     if [[ ! -d "$SRC/.git" ]]; then
         info "Cloning $NAME into $SRC" >&2
-        git clone -q "$REPO_URL" "$SRC"
+        git clone -q "$REPO_URL" "$SRC" || return 1
     fi
     mise trust -q "$SRC/mise.toml" >/dev/null 2>&1 || true
 }
