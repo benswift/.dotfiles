@@ -1,10 +1,10 @@
 ---
 id: TASK-035
 title: Restructure benswift-writer around per-context before/after pairs
-status: To Do
+status: Done
 assignee: []
-created_date: 2026-08-29 01:14
-updated_date: '2026-10-30T06:52:00Z'
+created_date: '2026-08-29T01:14:00Z'
+updated_date: '2026-12-04T09:02:09Z'
 labels: []
 dependencies: []
 references:
@@ -69,11 +69,5 @@ Later, once the pairs are in use: mine real failures from session logs (~/claude
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Candidate collection done 2026-08-29 and pushed to claude-plugin-personal (7fa328b) under drafts/benswift-writer/. Ben has not yet reviewed or edited anything; every remaining step needs a keyboard.
-
-Blog (candidates-blog.md, B1-B8): 6 from 2025-2026 and 2 older (2019, 2021), all with plain human commit histories. Topics: livecoding annotations, comp4020 sharp tools, RPi kiosk, knowing which Claude is stuck, agentic AI with stones, moving to Cybernetics, dev setup 2026, Opus meets ELIZA. Excluded as AI-co-written: giving-my-livecoding-gigs-a-doi, when-the-work-is-the-output, becoming-a-better-atproto-citizen, shallow-moats-eighteen-months-on, fifty-five-billion-tokens. The six archived op-eds (THE, The Conversation, The Point) were skipped only because their sole commit carries a Claude-Session trailer from the archiving; they are hand-written and are the obvious corpus for a later op-ed context.
-
-Email (candidates-email.md, E1-E10): 5 colleague (strproxy VM request, supervision-EOI decline, talk outline, research-advice reply, THE pitch) and 5 student (crit attendance, late enrolment, thesis draft feedback, HDR proposal feedback, Claude Code seat offer), all 2025-2026 from the anu/phdconvenor accounts, anonymised to role placeholders. The collector read ~50 bodies in detail and found none that looked AI-drafted. Note the ten sent emails are all replies; the forum-DM register (Ed) has no corpus here and email-student.md will stand in for it until one exists.
-
-Academic (candidates-academic.md, A1-A8): 6 clearly hand-written 2012-2016 (why-lc-matters, PhD thesis, liveness, Coding Livecoding CHI, LIVE 2013, JSFI 2015) covering intro, related work, discussion, limitations and conclusion; 2 AI-assisted (ace-26 limitations, llms-unplugged-pedagogy abstract) usable only as befores. cmj-2013 and mad-26 were rejected as reading like a co-author's prose. Verbatim LaTeX is inside code fences so the oxfmt hook leaves it alone.
+Closed without doing it: Ben now writes blog posts, op-eds, essays, papers and peer reviews by hand (planned with ben:writing-arc), so benswift-writer keeps only the registers he delegates and the candidate material in the plugin repo was deleted.
 <!-- SECTION:NOTES:END -->
