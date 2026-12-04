@@ -137,10 +137,17 @@ def test_one_elapse_has_no_schedule() -> None:
 
 
 def test_parse_elapses_reads_utc() -> None:
-    assert health.parse_elapses(ANALYZE_OUTPUT) == [
+    expected = [
         datetime(2026, 12, 4, 1, tzinfo=UTC),
         datetime(2026, 12, 4, 5, tzinfo=UTC),
     ]
+    assert health.parse_elapses(ANALYZE_OUTPUT) == expected
+    already_utc = (
+        "    Next elapse: Fri 2026-12-04 01:00:00 UTC\n"
+        "       From now: 22min left\n"
+        "   Iteration #2: Fri 2026-12-04 05:00:00 UTC\n"
+    )
+    assert health.parse_elapses(already_utc) == expected
 
 
 @pytest.mark.skipif(

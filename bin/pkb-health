@@ -155,11 +155,21 @@ def calendar_specs(timers_calendar: str) -> list[str]:
 
 
 def parse_elapses(analyze_output: str) -> list[datetime]:
-    """The '(in UTC): Fri 2026-12-04 01:00:00 UTC' lines of systemd-analyze
-    calendar, read in UTC so a DST change can't skew a gap."""
+    """Each elapse of systemd-analyze calendar, in UTC so a DST change can't
+    skew a gap: its '(in UTC):' line, which is omitted when local time is
+    already UTC."""
+    pattern = (
+        r"(?:Next elapse|Iteration #\d+): \w+ (\S+ \S+) (\S+)\n"
+        r"(?:\s+\(in UTC\): \w+ (\S+ \S+) UTC)?"
+    )
+    stamps = [
+        in_utc or local
+        for local, zone, in_utc in re.findall(pattern, analyze_output)
+        if in_utc or zone == "UTC"
+    ]
     return [
         datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC)
-        for stamp in re.findall(r"\(in UTC\): \w+ (\S+ \S+) UTC", analyze_output)
+        for stamp in stamps
     ]
 
 
