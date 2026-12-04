@@ -1,34 +1,42 @@
 #!/usr/bin/env bash
-# wiz-build --- build and install the wiz engine from source, at its main.
+# wiz-build --- build and install the wiz engine, and wiz-tui, from source at
+# their mains.
 #
 # Collaborators install wiz from the build the lx vault pins (its
 # admin/tools/wiz-install, into ~/.wiz/bin). Ben's machines don't: each vault
 # would pin its own version into the one install, and the engine reads every
 # older vault format anyway, so one build of the engine's main serves every
-# vault in the registry, ahead of any release. It goes into ~/.local/bin/wiz,
-# ahead of nothing else. That includes watson, which runs the lx automation and
-# reads the engine with a read-only deploy key (~/.ssh/wiz-engine-deploy, set as
-# its checkout's core.sshCommand).
+# vault in the registry, ahead of any release. It goes into ~/.local/bin/wiz.
+# That includes watson, which runs the lx automation and reads the engine with
+# a read-only deploy key (~/.ssh/wiz-engine-deploy, set as its checkout's
+# core.sshCommand).
 #
-# The engine repo is cloned to $WIZ_SRC and built with the Go its mise.toml
-# names. The version wiz reports carries the commit (`v1.0.0-3-g63b7857`),
+# wiz-tui (the task list, `wt`) is built the same way after the engine, whose
+# newest commands it uses. A machine that can't clone it (watson's key reads
+# only the engine) goes without, with a warning.
+#
+# Each repo is cloned under ~/.local/share and built with the Go its mise.toml
+# names. The version a binary reports carries the commit (`v1.0.0-3-g63b7857`),
 # which is how --check knows what is installed. An unchanged main makes this a
-# no-op, so `dotfiles update` only pays for a build when the engine changes.
+# no-op, so `dotfiles update` only pays for a build when something changed.
+#
+# A new binary replaces the installed one only once it has passed its repo's
+# tests and, for the engine, this repo's tests/test_*_wiz.py: oncall,
+# unit-oncall and launchd-run drive the wiz CLI, so a new engine has to pass
+# their suites too. A failure leaves the installed binary as it was.
 #
 # Usage:
-#   wiz-build              build and install the engine's main (no-op if current)
+#   wiz-build              build and install both at their mains (no-op if current)
 #   wiz-build --force      rebuild even when main is installed
 #   wiz-build --check      report status only; non-zero if not on main as last fetched
-#   wiz-build --no-test    skip the engine's tests, and tests/test_*_wiz.py after
+#   wiz-build --no-test    install without running any tests
 set -euo pipefail
 
 DOTFILES_DIR="${DOTFILES_DIR:-$HOME/.dotfiles}"
 source "$DOTFILES_DIR/lib/log.sh"
 
-WIZ_SRC="${WIZ_SRC:-${XDG_DATA_HOME:-$HOME/.local/share}/wiz-src}"
 WIZ_PREFIX="${WIZ_PREFIX:-$HOME/.local}"
-REPO_URL="git@gitlab.anu.edu.au:u2548636/wiz-engine.git"
-WIZ="$WIZ_PREFIX/bin/wiz"
+SRC_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 
 MODE=build
 RUN_TESTS=true
@@ -49,62 +57,87 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 
-# `wiz version` on a source build prints "v1.0.0-3-g63b7857a".
+# The program being built: its name, repo, checkout and installed binary.
+target() {
+    NAME="$1"
+    case "$NAME" in
+    wiz)
+        REPO_URL="git@gitlab.anu.edu.au:u2548636/wiz-engine.git"
+        SRC="${WIZ_SRC:-$SRC_HOME/wiz-src}"
+        ;;
+    wiz-tui)
+        REPO_URL="git@gitlab.anu.edu.au:u2548636/wiz-tui.git"
+        SRC="${WIZ_TUI_SRC:-$SRC_HOME/wiz-tui-src}"
+        ;;
+    esac
+    BIN="$WIZ_PREFIX/bin/$NAME"
+}
+
+# A source build's version ends with its commit: "v1.0.0-3-g63b7857a", or the
+# bare "63b7857a" from a repo with no tags.
 installed_rev() {
-    [[ -x "$WIZ" ]] || return 1
-    "$WIZ" version 2>/dev/null | grep -oE 'g[0-9a-f]{7,}$' | cut -c2-
+    [[ -x "$BIN" ]] || return 1
+    "$BIN" version 2>/dev/null | grep -oE '[0-9a-f]{7,}$'
 }
 
 ensure_checkout() {
-    if [[ ! -d "$WIZ_SRC/.git" ]]; then
-        info "Cloning the wiz engine into $WIZ_SRC" >&2
-        git clone -q "$REPO_URL" "$WIZ_SRC"
+    if [[ ! -d "$SRC/.git" ]]; then
+        info "Cloning $NAME into $SRC" >&2
+        git clone -q "$REPO_URL" "$SRC"
     fi
-    mise trust -q "$WIZ_SRC/mise.toml" >/dev/null 2>&1 || true
+    mise trust -q "$SRC/mise.toml" >/dev/null 2>&1 || true
 }
 
-# The engine's main, fetched now where the network allows, else as last
-# fetched.
+# The repo's main, fetched now where the network allows, else as last fetched.
 main_rev() {
-    ensure_checkout
-    git -C "$WIZ_SRC" fetch -q --prune --tags origin ||
-        warn "couldn't fetch the engine; using main as last fetched" >&2
-    git -C "$WIZ_SRC" rev-parse origin/main
+    git -C "$SRC" fetch -q --prune --tags origin ||
+        warn "couldn't fetch $NAME; using main as last fetched" >&2
+    git -C "$SRC" rev-parse origin/main
 }
 
+# Build rev into a staging folder, test it there, and only then put it in
+# place. Called as a condition, where set -e is off, so each step is checked.
 build() {
-    local rev="$1"
-    ensure_checkout
-    if ! git -C "$WIZ_SRC" cat-file -e "${rev}^{commit}" 2>/dev/null; then
-        git -C "$WIZ_SRC" fetch -q --prune --tags origin
-    fi
-    git -C "$WIZ_SRC" -c advice.detachedHead=false checkout -q "$rev"
-    local version
-    version="$(git -C "$WIZ_SRC" describe --tags --always --long --abbrev=10 "$rev")"
+    local rev="$1" version stage ok=0
+    git -C "$SRC" -c advice.detachedHead=false checkout -q "$rev" || return 1
+    version="$(git -C "$SRC" describe --tags --always --long --abbrev=10 "$rev")" || return 1
+    mkdir -p "$WIZ_PREFIX/bin" || return 1
+    stage="$(mktemp -d "$WIZ_PREFIX/bin/.wiz-build.XXXXXX")" || return 1
+    build_staged "$rev" "$version" "$stage" || ok=1
+    rm -rf "$stage"
+    return "$ok"
+}
+
+build_staged() {
+    local rev="$1" version="$2" stage="$3"
+    info "Building $NAME $version"
+    (cd "$SRC" && CGO_ENABLED=0 mise exec -- go build -trimpath \
+        -ldflags "-s -w -X main.version=$version" -o "$stage/$NAME" .) || {
+        error "$NAME doesn't build at ${rev:0:10}; $BIN is unchanged"
+        return 1
+    }
     if [[ "$RUN_TESTS" == true ]]; then
-        info "Testing wiz $version"
-        (cd "$WIZ_SRC" && mise exec -- go test ./... >/dev/null) || {
-            error "the engine's tests fail at $rev; not installing it"
+        info "Testing $NAME $version"
+        # wiz-tui's tests run the engine just installed, whatever the PATH says.
+        (cd "$SRC" && WIZ="$WIZ_PREFIX/bin/wiz" mise exec -- go test ./... >/dev/null) || {
+            error "$NAME's tests fail at ${rev:0:10}; $BIN is unchanged"
             return 1
         }
+        if [[ "$NAME" == wiz ]]; then
+            run_suites "$stage/$NAME" || return 1
+        fi
     fi
-    info "Building wiz $version"
-    mkdir -p "$WIZ_PREFIX/bin"
-    (cd "$WIZ_SRC" && CGO_ENABLED=0 mise exec -- go build -trimpath \
-        -ldflags "-s -w -X main.version=$version" -o "$WIZ.new" .)
-    mv -f "$WIZ.new" "$WIZ"
+    mv -f "$stage/$NAME" "$BIN"
 }
 
-# bin/todo, unit-oncall and launchd-run drive the wiz CLI, so a new engine has
-# to pass their suites too.
-run_tests() {
-    [[ "$RUN_TESTS" == true ]] || return 0
-    local suite
-    for suite in "$DOTFILES_DIR"/tests/test_{todo,oncall}_wiz.py; do
+# This repo's suites that run the real wiz, against the new build.
+run_suites() {
+    local wiz="$1" suite
+    for suite in "$DOTFILES_DIR"/tests/test_*_wiz.py; do
         [[ -x "$suite" ]] || continue
         info "Running $(basename "$suite")"
-        if ! WIZ="$WIZ" "$suite"; then
-            error "$(basename "$suite") fails against this wiz; fix the script it tests or the engine"
+        if ! WIZ="$wiz" "$suite" -q >/dev/null; then
+            error "$(basename "$suite") fails against the new wiz; fix the script it tests or the engine. $BIN is unchanged"
             return 1
         fi
     done
@@ -112,52 +145,67 @@ run_tests() {
 
 check_shadowing() {
     local found
-    found="$(command -v wiz 2>/dev/null || true)"
-    if [[ -n "$found" && "$found" != "$WIZ" ]]; then
-        warn "PATH resolves wiz to $found, not $WIZ"
+    found="$(command -v "$NAME" 2>/dev/null || true)"
+    if [[ -n "$found" && "$found" != "$BIN" ]]; then
+        warn "PATH resolves $NAME to $found, not $BIN"
         return 1
     fi
 }
 
 report() {
     local want got
-    want="$(git -C "$WIZ_SRC" rev-parse origin/main 2>/dev/null)" || {
-        error "no engine checkout at $WIZ_SRC --- run wiz-build"
+    want="$(git -C "$SRC" rev-parse origin/main 2>/dev/null)" || {
+        error "no $NAME checkout at $SRC --- run wiz-build"
         return 1
     }
     got="$(installed_rev || true)"
     if [[ -z "$got" ]]; then
-        error "no wiz build at $WIZ"
+        error "no $NAME build at $BIN"
         return 1
     fi
     if [[ "$want" != "$got"* ]]; then
-        error "$WIZ is $got, but the engine's main is ${want:0:10} --- run wiz-build"
+        error "$BIN is $got, but $NAME's main is ${want:0:10} --- run wiz-build"
         return 1
     fi
-    info "wiz $("$WIZ" version) installed at $WIZ"
+    info "$NAME $("$BIN" version) installed at $BIN"
 }
 
-case "$MODE" in
-check)
-    report && check_shadowing
-    ;;
-force)
-    build "$(main_rev)"
-    report
-    check_shadowing || true
-    run_tests
-    ;;
-build)
-    rev="$(main_rev)"
-    installed="$(installed_rev || true)"
-    if [[ -n "$installed" && "$rev" == "$installed"* ]]; then
-        info "wiz ${rev:0:10} is already installed --- nothing to do"
-        check_shadowing || true
-        exit 0
+status=0
+for name in wiz wiz-tui; do
+    target "$name"
+    # Only the engine is needed everywhere; wiz-tui is skipped where its repo
+    # can't be reached and was never cloned.
+    if [[ "$NAME" == wiz-tui && ! -d "$SRC/.git" ]]; then
+        if [[ "$MODE" == check ]]; then
+            continue
+        fi
+        if ! ensure_checkout 2>/dev/null; then
+            warn "couldn't clone wiz-tui; this machine goes without it"
+            continue
+        fi
     fi
-    build "$rev"
-    report
-    check_shadowing || true
-    run_tests
-    ;;
-esac
+    case "$MODE" in
+    check)
+        { report && check_shadowing; } || status=1
+        ;;
+    force | build)
+        ensure_checkout
+        rev="$(main_rev)"
+        installed="$(installed_rev || true)"
+        if [[ "$MODE" == build && -n "$installed" && "$rev" == "$installed"* ]]; then
+            info "$NAME ${rev:0:10} is already installed --- nothing to do"
+            check_shadowing || true
+            continue
+        fi
+        if build "$rev"; then
+            report || status=1
+            check_shadowing || true
+        else
+            status=1
+            # wiz-tui needs the engine it was written against.
+            [[ "$NAME" != wiz ]] || break
+        fi
+        ;;
+    esac
+done
+exit "$status"

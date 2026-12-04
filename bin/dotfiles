@@ -190,12 +190,12 @@ check_tools() {
         check_fail "helix: $(tail -1 <<<"$helix_status")"
     fi
 
-    # Likewise the wiz engine, built by bin/wiz-build from its main. watson
-    # knows only the lx vault, whose automation it runs.
+    # Likewise the wiz engine and wiz-tui, built by bin/wiz-build from their
+    # mains. watson knows only the lx vault, whose automation it runs.
     local wiz_status vaults=(anu ben hdr lx)
     [[ "$(hostname -s)" == watson ]] && vaults=(lx)
     if wiz_status=$("$DOTFILES_DIR/bin/wiz-build" --check 2>&1); then
-        check_pass "wiz (source build of main)"
+        check_pass "wiz and wiz-tui (source builds of main)"
     else
         check_fail "wiz: $(tail -1 <<<"$wiz_status")"
     fi
