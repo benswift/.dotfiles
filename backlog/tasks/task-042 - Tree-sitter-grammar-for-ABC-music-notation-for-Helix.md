@@ -4,6 +4,7 @@ title: Tree-sitter grammar for ABC music notation, for Helix
 status: To Do
 assignee: []
 created_date: '2026-11-21T07:36:00Z'
+updated_date: '2026-12-05T12:16:52Z'
 labels:
   - helix
   - tree-sitter
@@ -38,3 +39,9 @@ Creating the public GitHub repo is outward-facing: ask Ben before `gh repo creat
 - [ ] #8 helix/languages.toml has an abc language (file-type abc, comment-token %) and a pinned grammar; hx --health abc reports the grammar and highlight queries
 - [ ] #9 Highlight queries colour fields, notes, accidentals, bar lines and repeats, comments and chord symbols distinctly in Ben's Helix theme
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Kept open by audit 2026-12-05: not started (no benswift/tree-sitter-abc repo). Language config now lives in mitos/languages.toml (helix/languages.toml links to it, eafb613e), and custom grammars build with bin/mitos-grammars, so AC #8 applies to both editors.
+<!-- SECTION:NOTES:END -->

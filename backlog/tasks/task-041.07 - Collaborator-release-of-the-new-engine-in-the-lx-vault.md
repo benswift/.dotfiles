@@ -1,10 +1,10 @@
 ---
 id: TASK-041.07
 title: Collaborator release of the new engine in the lx vault
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-10-28T22:19:00Z'
-updated_date: '2026-11-02T01:00:00Z'
+updated_date: '2026-12-05T12:16:49Z'
 labels:
   - pkb
   - wiz
@@ -32,7 +32,7 @@ Step 7 of TASK-041's order of work. Groundwork (_types/, mdbase.yaml, events/, w
 - [x] #2 The lx vault's twelve decision records are folded into meta design docs stating current rules with their reasons and rejected alternatives, nothing in the vault describes a superseded design, admin/backlog/ and the backlog CLI are gone from the vault, and open wiz proposals are tasks/ records tagged meta
 - [x] #3 The lx CLAUDE.md describes the wiz CLI and the new record types, and a session following it can add a task, add a note about a project and run a workflow
 - [x] #4 start-here.md points at wiz help principles, and a colleague's Claude, asked why wiz works the way it does, answers from the principles and the meta docs
-- [ ] #5 The GitLab project is u2548636/wiz-lx, the old path is unused, and Cole's, Rob's and watson's clones still work
+- [x] #5 The GitLab project is u2548636/wiz-lx, the old path is unused, and Cole's, Rob's and watson's clones still work
 - [x] #6 watson runs wiz due lx at the lx pin in place of watson-run's own steps, and weddle's wiz-validate unit is replaced with its oncall wiring carried over
 - [x] #7 admin/tools/calendar-export, _generated/calendar.md and watson-run's calendar step are gone, and the lx calendar runs as the calendar workflow on watson
 <!-- AC:END -->
@@ -49,4 +49,6 @@ Step 7 of TASK-041's order of work. Groundwork (_types/, mdbase.yaml, events/, w
 2026-10-29: the switch commit also picked up the old engine's local bin/ and dist/ builds (106 MiB, 65 files), because deleting admin/tools/wiz took its .gitignore with it before apply.sh's git add -A. Caught before Cole or Rob pulled; with Ben's go-ahead, main was rewritten without them (force push allowed for the push only, then off again), watson's and daysy's clones reset, GitLab housekeeping run. The old builds not on refs/tools (v0.1.0 to v0.3.1) are kept in ~/projects/wiz-engine/dist.
 
 Audit 2026-11-02: Ben confirms Cole and Rob completed the round trip. AC #5 left open: lx remote is u2548636/wiz-lx, but the old path and Cole's, Rob's and watson's clones are unverified.
+
+Closed by audit 2026-12-05: the lx remote is u2548636/wiz-lx on weddle and watson (git remote get-url), and Cole (192) and Rob (403) have pushed commits to it since 2026-11-01, so their clones work.
 <!-- SECTION:NOTES:END -->
