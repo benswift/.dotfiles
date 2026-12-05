@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -85,8 +86,11 @@ def run(env: dict[str, str], *args: str) -> str:
     return proc.stdout
 
 
+Sweep = Callable[..., str]
+
+
 @pytest.fixture
-def sweep(tmp_path: Path) -> str:
+def run_sweep(tmp_path: Path) -> Sweep:
     gitconfig = tmp_path / "gitconfig"
     gitconfig.write_text(
         "[user]\n\tname = Test\n\temail = test@example.com\n"
@@ -113,15 +117,13 @@ def sweep(tmp_path: Path) -> str:
         run({**env, **dated}, "git", "-C", str(vault), "add", ".")
         run({**env, **dated}, "git", "-C", str(vault), "commit", "-q", "-m", "x")
     (tmp_path / "vaults.toml").write_text(f'[vaults]\nanu = "{vault}"\n')
-    out = run(
-        env,
-        str(ROOT / "bin" / "vault-lint-sweep"),
-        "--vault",
-        "anu",
-        "--slices",
-        "1",
-    )
-    return out
+    bin_ = str(ROOT / "bin" / "vault-lint-sweep")
+    return lambda *args: run(env, bin_, "--vault", "anu", "--slices", "1", *args)
+
+
+@pytest.fixture
+def sweep(run_sweep: Sweep) -> str:
+    return run_sweep()
 
 
 def section(out: str, title: str) -> str:
@@ -150,6 +152,12 @@ def test_lists_a_claim_whose_date_has_passed(sweep: str) -> None:
     stale = section(sweep, "Stale claims")
     assert "anu:notes/2020-01-01-demo.md`: The demo is planned for 2020-02-01." in stale
     assert "meeting" not in stale
+
+
+def test_each_part_prints_only_its_own_sections(run_sweep: Sweep) -> None:
+    tidy, review = run_sweep("--part", "tidy"), run_sweep("--part", "review")
+    assert "## Unlinked names" in tidy and "## Fill rates" not in tidy
+    assert "## Fill rates" in review and "## Unlinked names" not in review
 
 
 if __name__ == "__main__":

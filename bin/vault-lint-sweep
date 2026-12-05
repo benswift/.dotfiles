@@ -3,21 +3,24 @@
 # requires-python = ">=3.12"
 # dependencies = []
 # ///
-"""vault-lint-sweep: the deterministic half of the weekly vault lint.
+"""vault-lint-sweep: the deterministic half of the vault lint.
 
-  vault-lint-sweep [--vault NAME]... [--days N] [--slices N] [--week N]
+  vault-lint-sweep [--part tidy|review] [--vault NAME]... [--days N]
+                   [--slices N] [--slice N]
 
-Reads Ben's vaults through wiz and prints, as Markdown, the candidates the lint
-agent (the anu vault's `lint` workflow) then reads, judges and fixes. Every
-section is a candidate list, not a verdict: a name in prose may be a passing
-mention, a near-copy may be a legitimate repeat.
+Reads Ben's vaults through wiz and prints, as Markdown, the candidates an agent
+then reads, judges and fixes: the anu vault's daily `tidy` workflow takes
+--part tidy, its monthly `review` --part review. Every section is a candidate
+list, not a verdict: a name in prose may be a passing mention, a near-copy may
+be a legitimate repeat.
 
 Which records: those changed in the last --days (git), plus a rotating slice of
-the rest, so every curated record is read once every --slices weeks (a record's
-slice is a hash of its vault:path; this week's is the ISO week, or --week).
-Curated means every type but the bulk ones automation writes (BULK_TYPES).
+the rest, so a daily run reads every curated record once every --slices days
+(a record's slice is a hash of its vault:path; today's is the day's ordinal, or
+--slice). Curated means every type but the bulk ones automation writes
+(BULK_TYPES). The review sections read every record, whatever the window.
 
-Sections, each capped at CAP lines:
+Sections, each capped at CAP lines, tidy's first:
 
 - near-copies: `wiz search -like` neighbours of the same type scoring at least
   LIKE_MIN (a share of the record's own score; a copy is near 1), leaving out
@@ -29,14 +32,17 @@ Sections, each capped at CAP lines:
   task's title) of a record that doesn't link it and may (its vault's
   links_out), most mentioned first; an org only within its own vault, and
   never the owner; a one-word name must match case and be at least 5 letters
-- people out of step: one filename in several vaults whose title, names or
-  email disagree
 - stale claims: lines dated before today that still speak of the future or of
   waiting, in records not changed for 30 days
 - empty open tasks: open, no body, made more than 30 days ago
 - new orphans: records made in the window that link nothing and nothing links
+
+Review's:
+
 - fill rates: optional fields filled on at least 90% or at most 5% of a type's
   records (types with at least 10), for the Ontology principles
+- people out of step: one filename in several vaults whose title, names or
+  email disagree
 """
 
 from __future__ import annotations
@@ -171,8 +177,8 @@ def changed(vault: str, days: int) -> tuple[set[str], set[str]]:
     return touched, added
 
 
-def in_slice(r: Record, slices: int, week: int) -> bool:
-    return int(hashlib.sha1(r.ref.encode()).hexdigest(), 16) % slices == week % slices
+def in_slice(r: Record, slices: int, slice_: int) -> bool:
+    return int(hashlib.sha1(r.ref.encode()).hexdigest(), 16) % slices == slice_ % slices
 
 
 def series(title: str) -> str:
@@ -387,6 +393,11 @@ def main() -> None:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     ap.add_argument(
+        "--part",
+        choices=["tidy", "review"],
+        help="print only this part's sections (default: both)",
+    )
+    ap.add_argument(
         "--vault",
         action="append",
         help="a vault to sweep (repeatable; default: anu ben hdr lx)",
@@ -394,22 +405,23 @@ def main() -> None:
     ap.add_argument(
         "--days",
         type=int,
-        default=7,
+        default=1,
         help="records changed within this many days are read",
     )
     ap.add_argument(
         "--slices",
         type=int,
-        default=8,
-        help="the rest are read once every this many weeks",
+        default=28,
+        help="the rest are read once every this many days",
     )
     ap.add_argument(
-        "--week", type=int, help="the slice to read (default: the ISO week)"
+        "--slice", type=int, help="the slice to read (default: today's ordinal)"
     )
     a = ap.parse_args()
     vaults = a.vault or VAULTS
     today = date.today()
-    week = a.week if a.week is not None else today.isocalendar().week
+    slice_ = a.slice if a.slice is not None else today.toordinal()
+    tidy, review = a.part in (None, "tidy"), a.part in (None, "review")
 
     records = load(vaults)
     reach = {v: links_out(v) for v in vaults}
@@ -426,40 +438,44 @@ def main() -> None:
         }
         quiet -= {f"{v}:{p}" for p in changed(v, 30)[0]}
     curated = [r for r in records if r.type not in BULK_TYPES]
-    focus = [r for r in curated if r.ref in touched or in_slice(r, a.slices, week)]
+    focus = [r for r in curated if r.ref in touched or in_slice(r, a.slices, slice_)]
 
     print(f"# Vault lint sweep, {today}\n")
-    print(
-        f"{len(focus)} of {len(curated)} curated records in {', '.join(vaults)}: those changed in the "
-        f"last {a.days} days and slice {week % a.slices} of {a.slices}.\n"
-    )
-    # A wiz older than -like's shares gives raw scores, which no threshold fits.
-    if "share of the record's own score" in wiz("help"):
-        note = f"Same type, `wiz search -like` share at least {LIKE_MIN}."
-        print(section("Near-copies", near_copies(focus), note))
-    else:
-        print("## Near-copies\n\nSkipped: this wiz predates -like's shares.\n")
-    print(section("Repeated bot tasks", repeated_bot_tasks(records, today)))
-    print(section("Unlinked names", unlinked_names(records, focus, reach)))
-    print(section("People out of step across vaults", people_out_of_step(records)))
-    print(
-        section(
-            "Stale claims",
-            stale_claims(focus, quiet, today),
-            "Not changed for 30 days.",
+    if tidy:
+        print(
+            f"{len(focus)} of {len(curated)} curated records in {', '.join(vaults)}: those changed in the "
+            f"last {a.days} days and slice {slice_ % a.slices} of {a.slices}.\n"
         )
-    )
-    print(
-        section("Empty open tasks over 30 days old", empty_open_tasks(records, today))
-    )
-    print(section("New orphans", new_orphans(records, added)))
-    print(
-        section(
-            "Fill rates",
-            fill_rates(vaults, records),
-            "Optional fields at 90% or more, or 5% or less.",
+        # A wiz older than -like's shares gives raw scores, which no threshold fits.
+        if "share of the record's own score" in wiz("help"):
+            note = f"Same type, `wiz search -like` share at least {LIKE_MIN}."
+            print(section("Near-copies", near_copies(focus), note))
+        else:
+            print("## Near-copies\n\nSkipped: this wiz predates -like's shares.\n")
+        print(section("Repeated bot tasks", repeated_bot_tasks(records, today)))
+        print(section("Unlinked names", unlinked_names(records, focus, reach)))
+        print(
+            section(
+                "Stale claims",
+                stale_claims(focus, quiet, today),
+                "Not changed for 30 days.",
+            )
         )
-    )
+        print(
+            section(
+                "Empty open tasks over 30 days old", empty_open_tasks(records, today)
+            )
+        )
+        print(section("New orphans", new_orphans(records, added)))
+    if review:
+        print(
+            section(
+                "Fill rates",
+                fill_rates(vaults, records),
+                "Optional fields at 90% or more, or 5% or less.",
+            )
+        )
+        print(section("People out of step across vaults", people_out_of_step(records)))
 
 
 if __name__ == "__main__":
