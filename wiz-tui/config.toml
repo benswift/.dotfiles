@@ -26,8 +26,8 @@ add = { vault = "anu", type = "task", set = ["status=open"] }
 # A record goes in the first section whose `when` (a CEL expression, as
 # `wiz query` takes it) it matches, and sections show in this order. `color` is an ANSI colour number or a hex colour.
 [[view.section]]
-name = "priority"
-when = '"priority" in tags'
+name = "today"
+when = '"today" in tags'
 color = "9"
 
 [[view.section]]
@@ -90,11 +90,11 @@ set = ["status=cancelled"]
 say = ["{} is cancelled", "{} are cancelled"]
 
 [[view.action]]
-key = "p"
-name = "priority"
-tag = "priority"
-say = ["{} is a priority", "{} are priorities"]
-unsay = ["{} is no longer a priority", "{} are no longer priorities"]
+key = "t"
+name = "today"
+tag = "today"
+say = ["{} is for today", "{} are for today"]
+unsay = ["{} is no longer for today", "{} are no longer for today"]
 
 [[view.action]]
 key = "x"
