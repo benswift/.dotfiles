@@ -84,6 +84,12 @@ set = ["status=blocked"]
 say = ["{} is blocked", "{} are blocked"]
 
 [[view.action]]
+key = "c"
+name = "cancel"
+set = ["status=cancelled"]
+say = ["{} is cancelled", "{} are cancelled"]
+
+[[view.action]]
 key = "p"
 name = "priority"
 tag = "priority"
