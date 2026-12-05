@@ -20,7 +20,7 @@ the rest, so a daily run reads every curated record once every --slices days
 --slice). Curated means every type but the bulk ones automation writes
 (BULK_TYPES). The review sections read every record, whatever the window.
 
-Sections, each capped at CAP lines, tidy's first:
+Sections, tidy's first, each capped at CAP lines (review's at REVIEW_CAP):
 
 - near-copies: `wiz search -like` neighbours of the same type scoring at least
   LIKE_MIN (a share of the record's own score; a copy is near 1), leaving out
@@ -68,6 +68,8 @@ OWNER = "ben-swift.md"
 # sharing them look like a copy. Repeated bot tasks covers those that are.
 STUB_WORDS = 20
 CAP = 40
+# Review reads every line: it runs monthly, and its sections are short to judge.
+REVIEW_CAP = 1000
 LIKE_MIN = 0.8
 LINK = re.compile(r"\[\[(?:([a-z0-9-]+):)?([^\]|#]+)")
 DATED = re.compile(r"^(\d{4}-\d{2}-\d{2})-")
@@ -190,10 +192,10 @@ def made(r: Record) -> date | None:
     return date.fromisoformat(m.group(1)) if m else None
 
 
-def section(title: str, lines: list[str], note: str = "") -> str:
+def section(title: str, lines: list[str], note: str = "", cap: int = CAP) -> str:
     head = f"## {title} ({len(lines)})\n\n" + (f"{note}\n\n" if note else "")
-    shown = lines[:CAP]
-    more = f"\n- ... and {len(lines) - CAP} more\n" if len(lines) > CAP else "\n"
+    shown = lines[:cap]
+    more = f"\n- ... and {len(lines) - cap} more\n" if len(lines) > cap else "\n"
     return (
         head + ("\n".join(f"- {line}" for line in shown) if shown else "None.") + more
     )
@@ -473,9 +475,16 @@ def main() -> None:
                 "Fill rates",
                 fill_rates(vaults, records),
                 "Optional fields at 90% or more, or 5% or less.",
+                cap=REVIEW_CAP,
             )
         )
-        print(section("People out of step across vaults", people_out_of_step(records)))
+        print(
+            section(
+                "People out of step across vaults",
+                people_out_of_step(records),
+                cap=REVIEW_CAP,
+            )
+        )
 
 
 if __name__ == "__main__":
