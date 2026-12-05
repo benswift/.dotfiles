@@ -8,7 +8,9 @@
   pkb-health <config.toml>
 
 Deterministic, no model involved. A job is healthy when its timer is active,
-its last run did not fail, and it completed recently. "Recently" comes from the
+its last run did not fail, and it completed recently. A failed run is left to
+the unit's own OnFailure=unit-oncall@ hook when it has one, which reports it
+straight away; reporting it here as well would file and page it twice. "Recently" comes from the
 timer itself: the widest gap between its next OnCalendar elapses, plus its
 RandomizedDelaySec, plus a quarter of that gap (at least 30 minutes) for the
 run to finish. A run still going after that long is reported as stuck. Host
@@ -78,6 +80,7 @@ class UnitStatus:
     last_start: datetime | None
     last_exit: datetime | None
     last_trigger: datetime | None
+    hooked: bool = False  # OnFailure= reaches oncall through unit-oncall@
 
 
 @dataclass(frozen=True)
@@ -194,6 +197,7 @@ def unit_status(name: str) -> tuple[UnitStatus, Schedule | None]:
         "ActiveState",
         "ExecMainStartTimestamp",
         "ExecMainExitTimestamp",
+        "OnFailure",
     )
     timer = systemctl_show(
         f"{name}.timer",
@@ -209,6 +213,7 @@ def unit_status(name: str) -> tuple[UnitStatus, Schedule | None]:
         last_start=parse_systemd_time(service.get("ExecMainStartTimestamp", "")),
         last_exit=parse_systemd_time(service.get("ExecMainExitTimestamp", "")),
         last_trigger=parse_systemd_time(timer.get("LastTriggerUSec", "")),
+        hooked="unit-oncall@" in service.get("OnFailure", ""),
     )
     return status, unit_schedule(timer)
 
@@ -227,10 +232,9 @@ def evaluate_unit(
                 f"{name}:timer", f"{name}: timer is not active, so it will never fire"
             )
         )
-    if status.active_state == "failed" or status.result not in (
-        "success",
-        "unknown",
-        "",
+    if not status.hooked and (
+        status.active_state == "failed"
+        or status.result not in ("success", "unknown", "")
     ):
         problems.append(
             Problem(

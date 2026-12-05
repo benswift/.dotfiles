@@ -82,6 +82,11 @@ def test_inactive_timer_and_failed_result() -> None:
     assert keys(problems) == {"job:timer", "job:failed"}
 
 
+def test_failure_of_a_unit_hooked_to_oncall_is_left_to_its_hook() -> None:
+    failed = status(result="exit-code", active_state="failed", hooked=True)
+    assert health.evaluate_unit("job", FOUR_HOURLY, failed, NOW) == []
+
+
 def test_run_within_its_limit_is_not_stale() -> None:
     running = status(
         active_state="activating",
