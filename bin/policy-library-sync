@@ -10,8 +10,9 @@
 The anu-policy vault's sync workflow runs it from the vault root. It reads the
 library's by-title index, fetches every document page listed there, and
 rebuilds one `document` record per page in policies/, procedures/,
-guidelines/, standards/ or forms/, named by the kebab-case title (a title two
-documents of one kind share gets the document number appended). The output
+guidelines/, standards/, forms/, supporting-documents/ or handbook-sections/,
+named by the kebab-case title (a title two documents of one kind share gets
+the document number appended). The output
 depends only on what the site says, so a run writes exactly what ANU changed:
 it writes only files whose text changed, deletes records and originals the
 index no longer lists. Nobody edits these records by hand; the next run would
@@ -77,6 +78,7 @@ KINDS = {
     "Guideline": ("guideline", "guidelines", 4),
     "Form": ("form", "forms", 5),
     "SupportingDocuments": ("supporting-document", "supporting-documents", 5),
+    "HandbookSection": ("handbook-section", "handbook-sections", 5),
 }
 FOLDERS = [folder for _, folder, _ in KINDS.values()]
 
