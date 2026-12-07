@@ -154,7 +154,7 @@ in the vault's `workflows/`, among them `health` (the job health check,
 header lists them); a caller keeps no debounce of its own. It needs the engine's
 `wiz add -once`.
 
-`bin/wiz-build` builds the wiz engine and wiz-tui (`wt`, the task list) from
+`bin/wiz-build` builds the wiz engine and wiz-tui (`ww`, the task list) from
 source; `wiz-tui/config.toml` holds its views.
 
 yazi's plugin dir is owned by `ya pkg`, which is why `yazi/` configs are

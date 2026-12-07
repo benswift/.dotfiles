@@ -11,7 +11,7 @@
 # a read-only deploy key (~/.ssh/wiz-engine-deploy, set as its checkout's
 # core.sshCommand).
 #
-# wiz-tui (the task list, `wt`) is built the same way after the engine, whose
+# wiz-tui (the task list, `ww`) is built the same way after the engine, whose
 # newest commands it uses. A machine that can't clone it (watson's key reads
 # only the engine) goes without, with a warning.
 #
