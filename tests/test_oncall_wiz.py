@@ -443,7 +443,10 @@ def test_wiz_due_keeps_a_task_for_a_failed_workflow_until_a_run_succeeds(
     _, env = notes
     wiz_due = str(ROOT / "bin" / "wiz-due")
     key = f"wiz:{run(env, 'hostname', '-s')}:notes:flaky"
-    assert "FAILED " + key in run(env, wiz_due)
+    said = run(env, wiz_due)
+    assert "FAILED " + key in said
+    # The failure's log lines are fenced, so Markdown keeps them apart.
+    assert said.count("\n~~~") == 2
     # The next poll has nothing to run, and the workflow is still broken.
     run(env, wiz_due)
     [task] = keyed(env, key)

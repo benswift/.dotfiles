@@ -37,7 +37,9 @@ if ! problems="$(jq -c -n --arg host "$host" --argjson due "$due" --argjson sync
         | {vault, workflow: "", message: (((.lines // []) + [.status]) | join("\n"))}]
     | group_by([.vault, .workflow])[]
     | .[0] as {$vault, $workflow}
-    | (map(.message) | unique | join("\n\n")) as $messages
+    # Fenced, as the messages are log lines and Markdown would run them
+    # together; with tildes, as the log of an agent has backtick fences.
+    | "~~~\n\(map(.message) | unique | join("\n\n"))\n~~~" as $messages
     | if $workflow == "" then {
         key: "wiz:\($host):\($vault)",
         title: "the \($vault) vault needs attention on \($host)",
