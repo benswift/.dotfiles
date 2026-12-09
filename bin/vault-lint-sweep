@@ -60,7 +60,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
-VAULTS = ["anu", "ben", "hdr", "lx"]
+VAULTS = ["anu", "ben", "hdr", "lx", "queritas"]
 BULK_TYPES = {"event", "archive", "mail", "workflow", "request"}
 # The vaults' owner, named everywhere, linked from nowhere that matters.
 OWNER = "ben-swift.md"
@@ -402,7 +402,7 @@ def main() -> None:
     ap.add_argument(
         "--vault",
         action="append",
-        help="a vault to sweep (repeatable; default: anu ben hdr lx)",
+        help="a vault to sweep (repeatable; default: anu ben hdr lx queritas)",
     )
     ap.add_argument(
         "--days",

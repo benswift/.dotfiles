@@ -7,7 +7,7 @@ local = ["anu", "ben", "hdr"]
 
 [[view]]
 name = "tasks"
-vaults = ["anu", "ben", "hdr", "lx"]
+vaults = ["anu", "ben", "hdr", "lx", "queritas"]
 # A CEL expression, as `wiz query` takes it.
 query = '''
 type == "task" && !(status in ["done", "cancelled"])
@@ -32,14 +32,14 @@ color = "9"
 
 [[view.section]]
 name = "bot"
-when = '"bot" in tags && vault != "lx"'
+when = '"bot" in tags && !(vault in ["lx", "queritas"])'
 color = "5"
 # Records with the same title share a row, and an action takes them all.
 collapse = true
 
 [[view.section]]
 name = "blocked"
-when = 'status == "blocked" && vault != "lx"'
+when = 'status == "blocked" && !(vault in ["lx", "queritas"])'
 color = "3"
 
 [[view.section]]
@@ -61,6 +61,11 @@ color = "1"
 name = "lx"
 when = 'vault == "lx"'
 color = "6"
+
+[[view.section]]
+name = "queritas"
+when = 'vault == "queritas"'
+color = "13"
 
 # Each action is a key acting on the marked rows, else the one under the
 # cursor: set (and unset) fields, toggle a tag, or remove the records. `say`

@@ -192,7 +192,7 @@ check_tools() {
 
     # Likewise the wiz engine and wiz-tui, built by bin/wiz-build from their
     # mains. watson knows only the lx vault, whose automation it runs.
-    local wiz_status vaults=(anu ben hdr lx)
+    local wiz_status vaults=(anu ben hdr lx queritas)
     [[ "$(hostname -s)" == watson ]] && vaults=(lx)
     if wiz_status=$("$DOTFILES_DIR/bin/wiz-build" --check 2>&1); then
         check_pass "wiz and wiz-tui (source builds of main)"

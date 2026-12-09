@@ -2,11 +2,11 @@
 # wiz-build --- build and install the wiz engine, and wiz-tui, from source at
 # their mains.
 #
-# Collaborators install wiz from the build the lx vault pins (its
-# admin/tools/wiz-install, into ~/.wiz/bin). Ben's machines don't: each vault
-# would pin its own version into the one install, and the engine reads every
-# older vault format anyway, so one build of the engine's main serves every
-# vault in the registry, ahead of any release. It goes into ~/.local/bin/wiz.
+# Collaborators install wiz from the build the lx and queritas vaults pin
+# (their admin/tools/wiz-install, into ~/.wiz/bin). Ben's machines don't: each
+# vault would pin its own version into the one install, and the engine reads
+# every older vault format anyway, so one build of the engine's main serves
+# every vault in the registry, ahead of any release. It goes into ~/.local/bin/wiz.
 # That includes watson, which runs the lx automation and reads the engine with
 # a read-only deploy key (~/.ssh/wiz-engine-deploy, set as its checkout's
 # core.sshCommand).
