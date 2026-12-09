@@ -7,13 +7,13 @@
 # vault would pin its own version into the one install, and the engine reads
 # every older vault format anyway, so one build of the engine's main serves
 # every vault in the registry, ahead of any release. It goes into ~/.local/bin/wiz.
-# That includes watson, which runs the lx automation and reads the engine with
-# a read-only deploy key (~/.ssh/wiz-engine-deploy, set as its checkout's
-# core.sshCommand).
+# The engine is public (github.com/benswift/wiz-engine), so every machine,
+# watson included, clones it over HTTPS with no key; a checkout still pointing
+# at another address is moved to it.
 #
 # wiz-tui (the task list, `ww`) is built the same way after the engine, whose
-# newest commands it uses. A machine that can't clone it (watson's key reads
-# only the engine) goes without, with a warning.
+# newest commands it uses. A machine that can't clone it (watson has no key for
+# its private repo) goes without, with a warning.
 #
 # Each repo is cloned under ~/.local/share and built with the Go its mise.toml
 # names. The version a binary reports carries the commit (`v1.0.0-3-g63b7857`),
@@ -62,7 +62,7 @@ target() {
     NAME="$1"
     case "$NAME" in
     wiz)
-        REPO_URL="git@gitlab.anu.edu.au:u2548636/wiz-engine.git"
+        REPO_URL="https://github.com/benswift/wiz-engine.git"
         SRC="${WIZ_SRC:-$SRC_HOME/wiz-src}"
         ;;
     wiz-tui)
@@ -84,6 +84,10 @@ ensure_checkout() {
     if [[ ! -d "$SRC/.git" ]]; then
         info "Cloning $NAME into $SRC" >&2
         git clone -q "$REPO_URL" "$SRC" || return 1
+    elif [[ "$(git -C "$SRC" config remote.origin.url)" != "$REPO_URL" ]]; then
+        info "Pointing $NAME's checkout at $REPO_URL" >&2
+        git -C "$SRC" remote set-url origin "$REPO_URL"
+        git -C "$SRC" config --unset core.sshCommand || true
     fi
     mise trust -q "$SRC/mise.toml" >/dev/null 2>&1 || true
 }
