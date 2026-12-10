@@ -13,6 +13,7 @@ the engine.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -77,6 +78,10 @@ NEW = {
     "notes/2026-01-05-grant-copy.md": "---\ntitle: The grant's budget\n---\n\n" + COPY,
     "tasks/2026-01-06-disk-failed.md": "---\ntitle: disk 1 failed\nstatus: open\ntags: [bot]\n---\n",
     "tasks/2026-01-07-disk-failed.md": "---\ntitle: disk 2 failed\nstatus: open\ntags: [bot]\n---\n",
+    "tasks/2026-01-08-tracker-check.md": "---\ntitle: 'tracker: check agency 1'\nstatus: open\n---\n\n"
+    + COPY,
+    "tasks/2026-01-09-tracker-check.md": "---\ntitle: 'tracker: check agency 2'\nstatus: open\n---\n\n"
+    + COPY,
 }
 
 
@@ -102,6 +107,7 @@ def run_sweep(tmp_path: Path) -> Sweep:
         "GIT_CONFIG_GLOBAL": str(gitconfig),
         "GIT_CONFIG_NOSYSTEM": "1",
         "WIZ_REGISTRY": str(tmp_path / "vaults.toml"),
+        "XDG_STATE_HOME": str(tmp_path / "state"),
     }
     vault = tmp_path / "anu"
     shutil.copytree(TYPES, vault / "_types")
@@ -118,7 +124,13 @@ def run_sweep(tmp_path: Path) -> Sweep:
         run({**env, **dated}, "git", "-C", str(vault), "commit", "-q", "-m", "x")
     (tmp_path / "vaults.toml").write_text(f'[vaults]\nanu = "{vault}"\n')
     bin_ = str(ROOT / "bin" / "vault-lint-sweep")
-    return lambda *args: run(env, bin_, "--vault", "anu", "--slices", "1", *args)
+
+    def sweep(*args: str) -> str:
+        if args and args[0] == "--leave":
+            return run(env, bin_, *args)
+        return run(env, bin_, "--vault", "anu", "--slices", "1", *args)
+
+    return sweep
 
 
 @pytest.fixture
@@ -142,6 +154,33 @@ def test_lists_near_copies(sweep: str) -> None:
         "anu:notes/2026-01-04-grant.md` and `anu:notes/2026-01-05-grant-copy.md"
         in copies
     )
+
+
+def test_leaves_out_one_jobs_tasks_as_near_copies(sweep: str) -> None:
+    assert "tracker-check" not in section(sweep, "Near-copies")
+
+
+def test_a_candidate_left_stays_out_until_its_record_changes(
+    run_sweep: Sweep, tmp_path: Path
+) -> None:
+    def meeting_id(out: str) -> str | None:
+        line = next(
+            (x for x in section(out, "Unlinked names").splitlines() if "meeting" in x),
+            None,
+        )
+        return (
+            (m.group(1) if (m := re.search(r"\[(\w+)\]`$", line)) else None)
+            if line
+            else None
+        )
+
+    first = meeting_id(run_sweep("--part", "tidy"))
+    assert first
+    run_sweep("--leave", first)
+    assert meeting_id(run_sweep("--part", "tidy")) is None
+    note = tmp_path / "anu" / "notes" / "2026-01-02-meeting.md"
+    note.write_text(note.read_text() + "\nAnn Lee again.\n")
+    assert meeting_id(run_sweep("--part", "tidy")) == first
 
 
 def test_lists_bot_tasks_filed_again(sweep: str) -> None:

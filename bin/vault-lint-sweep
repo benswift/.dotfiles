@@ -7,6 +7,7 @@
 
   vault-lint-sweep [--part tidy|review] [--vault NAME]... [--days N]
                    [--slices N] [--slice N]
+  vault-lint-sweep --leave ID...
 
 Reads Ben's vaults through wiz and prints, as Markdown, the candidates an agent
 then reads, judges and fixes: the anu vault's daily `tidy` workflow takes
@@ -24,18 +25,26 @@ Sections, tidy's first, each capped at CAP lines (review's at REVIEW_CAP):
 
 - near-copies: `wiz search -like` neighbours of the same type scoring at least
   LIKE_MIN (a share of the record's own score; a copy is near 1), leaving out
-  notes in a series (titles alike once digits are dropped) and stubs under
-  STUB_WORDS words
+  notes in a series (titles alike once digits are dropped), stubs under
+  STUB_WORDS words, tasks one job filed (titles with the same `job:` prefix)
+  and docs kept as sent (both tagged with one of KEPT_AS_SENT)
 - repeated bot tasks: tasks tagged bot sharing a title once digits are dropped,
   more than one open, or filed within a week of each other in the last month
 - unlinked names: a person, project or org record's name in the body (or a
   task's title) of a record that doesn't link it and may (its vault's
   links_out), most mentioned first; an org only within its own vault, and
-  never the owner; a one-word name must match case and be at least 5 letters
+  never the owner; a one-word name must match case and be at least 5 letters;
+  a name inside a longer entity's name or one of FALSE_MATCHES doesn't count
 - stale claims: lines dated before today that still speak of the future or of
   waiting, in records not changed for 30 days
 - empty open tasks: open, no body, made more than 30 days ago
 - new orphans: records made in the window that link nothing and nothing links
+
+Near-copies, unlinked names and stale claims end each line with an id. Once
+the tidy run has judged a candidate and left it, `--leave ID...` records it in
+LEDGER (under $XDG_STATE_HOME/wiz, so on the host that runs the job), and the
+sweep leaves it out until a record it concerns changes. --leave takes only ids
+from the host's last tidy sweep, which it keeps in CANDIDATES.
 
 Review's:
 
@@ -51,6 +60,7 @@ import argparse
 import hashlib
 import itertools
 import json
+import os
 import re
 import subprocess
 from collections import defaultdict
@@ -71,6 +81,14 @@ CAP = 40
 # Review reads every line: it runs monthly, and its sections are short to judge.
 REVIEW_CAP = 1000
 LIKE_MIN = 0.8
+# Documents kept as sent repeat each other by design: never near-copies.
+KEPT_AS_SENT = {"letter", "application", "assessment"}
+# Phrases that hold an entity's name without meaning the entity.
+FALSE_MATCHES = ["ANU Enterprise Agreement", "Microsoft 365", "Microsoft Forms"]
+JOB = re.compile(r"^([a-z0-9-]+):")
+STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "wiz"
+LEDGER = STATE / "lint-ledger.json"
+CANDIDATES = STATE / "lint-candidates.json"
 LINK = re.compile(r"\[\[(?:([a-z0-9-]+):)?([^\]|#]+)")
 DATED = re.compile(r"^(\d{4}-\d{2}-\d{2})-")
 MONTHS = [
@@ -116,6 +134,50 @@ class Record:
     @property
     def stem(self) -> str:
         return self.path.removesuffix(".md")
+
+
+@dataclass(frozen=True)
+class Candidate:
+    line: str
+    identity: str
+    digest: str
+
+    @property
+    def id(self) -> str:
+        return hashlib.sha1(self.identity.encode()).hexdigest()[:10]
+
+
+def digest(*rs: Record) -> str:
+    """What the records hold now: a judgement stands until this changes."""
+    text = json.dumps([[r.ref, r.fields, r.body] for r in rs], sort_keys=True)
+    return hashlib.sha1(text.encode()).hexdigest()
+
+
+def read_json(path: Path) -> dict[str, Any]:
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def write_json(path: Path, data: dict[str, Any]) -> None:
+    STATE.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=1, sort_keys=True) + "\n")
+
+
+def unjudged(cands: list[Candidate], ledger: dict[str, Any]) -> list[str]:
+    return [
+        f"{c.line} `[{c.id}]`"
+        for c in cands
+        if (ledger.get(c.id) or {}).get("digest") != c.digest
+    ]
+
+
+def leave(ids: list[str]) -> None:
+    cands, ledger = read_json(CANDIDATES), read_json(LEDGER)
+    if missing := [i for i in ids if i not in cands]:
+        raise SystemExit(f"not in the last tidy sweep: {' '.join(missing)}")
+    for i in ids:
+        ledger[i] = {"digest": cands[i], "date": date.today().isoformat()}
+    write_json(LEDGER, ledger)
+    print(f"{len(ids)} left; {len(ledger)} in {LEDGER}")
 
 
 def wiz(*args: str) -> str:
@@ -201,14 +263,25 @@ def section(title: str, lines: list[str], note: str = "", cap: int = CAP) -> str
     )
 
 
-def near_copies(focus: list[Record]) -> list[str]:
+def tags(r: Record) -> set[str]:
+    return set(r.fields.get("tags") or [])
+
+
+def kept_apart(a: Record, b: Record) -> bool:
+    """Records alike by design: one job's tasks, or documents kept as sent."""
+    if a.type == "task" and (ja := JOB.match(a.title)) and (jb := JOB.match(b.title)):
+        return ja.group(1) == jb.group(1)
+    return bool(tags(a) & KEPT_AS_SENT and tags(b) & KEPT_AS_SENT)
+
+
+def near_copies(focus: list[Record], by_ref: dict[str, Record]) -> list[Candidate]:
     def like(r: Record) -> list[dict]:
         where = f'type == "{r.type}"'
         return json.loads(
             wiz("search", r.vault, "-like", r.ref, "-where", where, "-n", "3", "-json")
         )
 
-    lines = []
+    cands: dict[str, Candidate] = {}
     focus = [r for r in focus if len(r.body.split()) >= STUB_WORDS]
     # Each search reads its whole vault, so a few at a time fill the cores.
     with ThreadPoolExecutor(max_workers=6) as pool:
@@ -219,9 +292,15 @@ def near_copies(focus: list[Record]) -> list[str]:
                 continue
             if r.type == "note" and series(h["title"]) == series(r.title):
                 continue
-            pair = sorted([r.ref, f"{h['vault']}:{h['path']}"])
-            lines.append(f"{h['score']:.2f} `{pair[0]}` and `{pair[1]}`")
-    return sorted(set(lines), reverse=True)
+            other = by_ref.get(f"{h['vault']}:{h['path']}")
+            if other is None or kept_apart(r, other):
+                continue
+            a, b = sorted([r, other], key=lambda x: x.ref)
+            line = f"{h['score']:.2f} `{a.ref}` and `{b.ref}`"
+            cands[a.ref + " " + b.ref] = Candidate(
+                line, f"copy {a.ref} {b.ref}", digest(a, b)
+            )
+    return sorted(cands.values(), key=lambda c: c.line, reverse=True)
 
 
 def repeated_bot_tasks(records: list[Record], today: date) -> list[str]:
@@ -258,30 +337,41 @@ def names_of(r: Record) -> list[str]:
 
 def unlinked_names(
     records: list[Record], focus: list[Record], reach: dict[str, set[str]]
-) -> list[str]:
+) -> list[Candidate]:
     entities = [
         r
         for r in records
         if r.type in {"person", "project", "org"} and Path(r.path).name != OWNER
     ]
+    all_names = {n for e in entities for n in names_of(e)}
+    false = re.compile("|".join(re.escape(f) for f in FALSE_MATCHES), re.IGNORECASE)
     patterns = []
     for e in entities:
         for n in names_of(e):
             flags = re.IGNORECASE if " " in n else 0
-            patterns.append(
-                (e, re.compile(r"(?<![\w/-])" + re.escape(n) + r"(?![\w-])", flags))
+            # A longer entity's name holding this one is that entity, not this.
+            longer = [
+                m for m in all_names if len(m) > len(n) and n.lower() in m.lower()
+            ]
+            within = (
+                re.compile("|".join(map(re.escape, longer)), re.IGNORECASE)
+                if longer
+                else None
             )
+            pat = re.compile(r"(?<![\w/-])" + re.escape(n) + r"(?![\w-])", flags)
+            patterns.append((e, pat, within))
     slugs: dict[str, set[str]] = defaultdict(set)
     for e in entities:
         slugs[Path(e.path).name].add(e.vault)
-    lines: list[tuple[int, str]] = []
+    found: list[tuple[int, Candidate]] = []
     for r in focus:
         text = LINK.sub(" ", re.sub(r"\[\[[^\]]*\]\]", " ", r.body))
         if r.type == "task":
             text = r.title + "\n" + text
+        text = false.sub(" ", text)
         linked = {Path(p).name + ".md" for _, p in r.links}
         seen = set()
-        for e, pat in patterns:
+        for e, pat, within in patterns:
             name = Path(e.path).name
             if (
                 e is r
@@ -295,12 +385,11 @@ def unlinked_names(
             # rather than a passing name.
             if e.vault != r.vault and (r.vault in slugs[name] or e.type == "org"):
                 continue
-            if n := len(pat.findall(text)):
+            if n := len(pat.findall(within.sub(" ", text) if within else text)):
                 seen.add(name)
-                lines.append(
-                    (n, f"`{r.ref}` names {e.title} ({n}x) without linking `{e.ref}`")
-                )
-    return [line for _, line in sorted(lines, key=lambda x: -x[0])]
+                line = f"`{r.ref}` names {e.title} ({n}x) without linking `{e.ref}`"
+                found.append((n, Candidate(line, f"name {r.ref} {e.ref}", digest(r))))
+    return [c for _, c in sorted(found, key=lambda x: -x[0])]
 
 
 def people_out_of_step(records: list[Record]) -> list[str]:
@@ -323,8 +412,8 @@ def people_out_of_step(records: list[Record]) -> list[str]:
     return lines
 
 
-def stale_claims(focus: list[Record], quiet: set[str], today: date) -> list[str]:
-    lines = []
+def stale_claims(focus: list[Record], quiet: set[str], today: date) -> list[Candidate]:
+    cands = []
     for r in focus:
         if (
             r.type not in {"doc", "person", "project", "org", "note"}
@@ -344,9 +433,15 @@ def stale_claims(focus: list[Record], quiet: set[str], today: date) -> list[str]
                         int(m.group(4)),
                     )
                 if d < today:
-                    lines.append(f"`{r.ref}`: {line.strip()[:160]}")
+                    cands.append(
+                        Candidate(
+                            f"`{r.ref}`: {line.strip()[:160]}",
+                            f"stale {r.ref} {line.strip()}",
+                            digest(r),
+                        )
+                    )
                     break
-    return lines
+    return cands
 
 
 def empty_open_tasks(records: list[Record], today: date) -> list[str]:
@@ -419,7 +514,16 @@ def main() -> None:
     ap.add_argument(
         "--slice", type=int, help="the slice to read (default: today's ordinal)"
     )
+    ap.add_argument(
+        "--leave",
+        nargs="+",
+        metavar="ID",
+        help="record these candidates of the last tidy sweep as judged and left",
+    )
     a = ap.parse_args()
+    if a.leave:
+        leave(a.leave)
+        return
     vaults = a.vault or VAULTS
     today = date.today()
     slice_ = a.slice if a.slice is not None else today.toordinal()
@@ -441,6 +545,7 @@ def main() -> None:
         quiet -= {f"{v}:{p}" for p in changed(v, 30)[0]}
     curated = [r for r in records if r.type not in BULK_TYPES]
     focus = [r for r in curated if r.ref in touched or in_slice(r, a.slices, slice_)]
+    by_ref = {r.ref: r for r in records}
 
     print(f"# Vault lint sweep, {today}\n")
     if tidy:
@@ -448,21 +553,27 @@ def main() -> None:
             f"{len(focus)} of {len(curated)} curated records in {', '.join(vaults)}: those changed in the "
             f"last {a.days} days and slice {slice_ % a.slices} of {a.slices}.\n"
         )
+        ledger = read_json(LEDGER)
+        print(
+            "A line ending in `[id]` that you judge and leave: "
+            "`vault-lint-sweep --leave <id>...` keeps it out until its records change.\n"
+        )
         # A wiz older than -like's shares gives raw scores, which no threshold fits.
+        copies: list[Candidate] = []
         if "share of the record's own score" in wiz("help"):
+            copies = near_copies(focus, by_ref)
             note = f"Same type, `wiz search -like` share at least {LIKE_MIN}."
-            print(section("Near-copies", near_copies(focus), note))
+            print(section("Near-copies", unjudged(copies, ledger), note))
         else:
             print("## Near-copies\n\nSkipped: this wiz predates -like's shares.\n")
         print(section("Repeated bot tasks", repeated_bot_tasks(records, today)))
-        print(section("Unlinked names", unlinked_names(records, focus, reach)))
+        names = unlinked_names(records, focus, reach)
+        print(section("Unlinked names", unjudged(names, ledger)))
+        stale = stale_claims(focus, quiet, today)
         print(
-            section(
-                "Stale claims",
-                stale_claims(focus, quiet, today),
-                "Not changed for 30 days.",
-            )
+            section("Stale claims", unjudged(stale, ledger), "Not changed for 30 days.")
         )
+        write_json(CANDIDATES, {c.id: c.digest for c in copies + names + stale})
         print(
             section(
                 "Empty open tasks over 30 days old", empty_open_tasks(records, today)
