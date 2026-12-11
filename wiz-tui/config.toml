@@ -25,47 +25,66 @@ add = { vault = "anu", type = "task", set = ["status=open"] }
 
 # A record goes in the first section whose `when` (a CEL expression, as
 # `wiz query` takes it) it matches, and sections show in this order. `color` is an ANSI colour number or a hex colour.
+# The vault sections come first, so they exclude what bot, blocked and later
+# take; later is anything due more than 30 days from today.
 [[view.section]]
 name = "today"
 when = '"today" in tags'
 color = "9"
 
 [[view.section]]
+name = "anu"
+when = '''
+vault == "anu" && !(tags != null && "bot" in tags) && status != "blocked"
+&& !(due_date != null && timestamp(string(due_date) + "T00:00:00Z") > timestamp(today + "T00:00:00Z") + duration("720h"))
+'''
+color = "12"
+
+[[view.section]]
+name = "hdr"
+when = '''
+vault == "hdr" && !(tags != null && "bot" in tags) && status != "blocked"
+&& !(due_date != null && timestamp(string(due_date) + "T00:00:00Z") > timestamp(today + "T00:00:00Z") + duration("720h"))
+'''
+color = "1"
+
+[[view.section]]
+name = "lx"
+when = 'vault == "lx" && !(due_date != null && timestamp(string(due_date) + "T00:00:00Z") > timestamp(today + "T00:00:00Z") + duration("720h"))'
+color = "6"
+
+[[view.section]]
 name = "bot"
-when = '"bot" in tags && !(vault in ["lx", "queritas"])'
+when = '''
+"bot" in tags && !(vault in ["lx", "queritas"])
+&& !(due_date != null && timestamp(string(due_date) + "T00:00:00Z") > timestamp(today + "T00:00:00Z") + duration("720h"))
+'''
 color = "5"
 # Records with the same title share a row, and an action takes them all.
 collapse = true
 
 [[view.section]]
 name = "blocked"
-when = 'status == "blocked" && !(vault in ["lx", "queritas"])'
+when = '''
+status == "blocked" && !(vault in ["lx", "queritas"])
+&& !(due_date != null && timestamp(string(due_date) + "T00:00:00Z") > timestamp(today + "T00:00:00Z") + duration("720h"))
+'''
 color = "3"
 
 [[view.section]]
-name = "anu"
-when = 'vault == "anu"'
-color = "12"
-
-[[view.section]]
 name = "ben"
-when = 'vault == "ben"'
+when = 'vault == "ben" && !(due_date != null && timestamp(string(due_date) + "T00:00:00Z") > timestamp(today + "T00:00:00Z") + duration("720h"))'
 color = "2"
 
 [[view.section]]
-name = "hdr"
-when = 'vault == "hdr"'
-color = "1"
-
-[[view.section]]
-name = "lx"
-when = 'vault == "lx"'
-color = "6"
-
-[[view.section]]
 name = "queritas"
-when = 'vault == "queritas"'
+when = 'vault == "queritas" && !(due_date != null && timestamp(string(due_date) + "T00:00:00Z") > timestamp(today + "T00:00:00Z") + duration("720h"))'
 color = "13"
+
+[[view.section]]
+name = "later"
+when = 'due_date != null && timestamp(string(due_date) + "T00:00:00Z") > timestamp(today + "T00:00:00Z") + duration("720h")'
+color = "8"
 
 # Each action is a key acting on the marked rows, else the one under the
 # cursor: set (and unset) fields, toggle a tag, or remove the records. `say`
