@@ -33,15 +33,23 @@ if name == "rex":
         windows = json.loads(os.environ["WINDOWS"]) if args[2] == "s1" else None
         print(json.dumps({"windows": windows}))
     elif args[:2] == ["block", "call"]:
-        print(json.dumps({"last_exit": {"code": 0}}))
+        print(json.dumps({"foreground": {"pid": 4242}}))
     elif args[0] == "capture":
-        print("Saved set.mov")
+        print(os.environ["CAPTURE"])
     elif args[0] == "new":
         print(json.dumps({"session_id": "s1", "initial_windows": [{"block_ids": [block]}]}))
     elif "--" in args:
         print(json.dumps({"block_ids": [block]}))
+if name == "uname":
+    print(os.environ["UNAME"])
+if name == "ps":
+    print("ms", os.environ["SET"])
 if args == ["status"]:
     sys.exit(int(os.environ["STATUS"]))
+if args[:1] == ["buffer"]:
+    if "BUFFER" not in os.environ:
+        sys.exit(2)
+    sys.stdout.write(os.environ["BUFFER"])
 """
 
 
@@ -51,13 +59,15 @@ class Setup:
     def __init__(self, home: Path) -> None:
         self.home = home
         self.calls_file = home / "calls"
-        checkout = home / "projects/extemporelang/extempore"
+        self.set = home / "set.xtm"
         for tool in (
             home / "fake/rex",
+            home / "fake/extempore",
+            home / "fake/ps",
+            home / "fake/uname",
             home / ".local/bin/ms",
             home / ".local/bin/claude",
-            checkout / "build/extempore",
-            checkout / "extras/telemetry/display.py",
+            home / "projects/extemporelang/extempore/extras/telemetry/display.py",
         ):
             tool.parent.mkdir(parents=True, exist_ok=True)
             tool.write_text(FAKE)
@@ -69,12 +79,21 @@ class Setup:
         block: str | None = None,
         running: bool = False,
         windows: dict[str, list[str]] | None = None,
+        buffer: str | None = None,
+        capture: str = "Saved set.mov",
+        uname: str = "Darwin",
     ) -> subprocess.CompletedProcess[str]:
+        """Run the script. `running` is whether an extempore answers, `windows`
+        the labels of the panes in each of rex's windows, `buffer` what the
+        editor has of the set, and `capture` what the recording's pane shows."""
         env = os.environ | {
             "HOME": str(self.home),
             "PATH": f"{self.home / 'fake'}:{os.environ['PATH']}",
             "CALLS": str(self.calls_file),
             "STATUS": "0" if running else "1",
+            "SET": str(self.set),
+            "CAPTURE": capture,
+            "UNAME": uname,
             "WINDOWS": json.dumps(
                 [
                     {
@@ -94,6 +113,8 @@ class Setup:
         env.pop("REX_BLOCK", None)
         if block:
             env["REX_BLOCK"] = block
+        if buffer is not None:
+            env["BUFFER"] = buffer
         return subprocess.run(
             [SCRIPT, *args],
             check=False,
@@ -110,6 +131,10 @@ class Setup:
     def made(self) -> list[list[str]]:
         """The calls which made a pane."""
         return [call for call in self.calls("rex") if "--" in call]
+
+    def closed(self) -> list[str]:
+        """The windows which were closed, in order."""
+        return [c[-1] for c in self.calls("rex") if c[:2] == ["window", "close"]]
 
 
 @pytest.fixture
@@ -175,31 +200,97 @@ def test_recording_has_a_tab(setup: Setup) -> None:
     assert setup.made()[-1][-1] == "record"
 
 
+JAM = {
+    "mine": ["shell"],
+    "main": ["jam:claude", "jam:display", "jam:editor"],
+    "sound": ["jam:extempore"],
+    "film": ["jam:recording"],
+}
+
+
 def test_stop_closes_a_jam_and_nothing_else(setup: Setup) -> None:
-    result = setup.run(
-        "stop",
-        windows={
-            "mine": ["shell"],
-            "main": ["jam:editor", "jam:display", "jam:claude"],
-            "sound": ["jam:extempore"],
-            "film": ["jam:recording"],
-        },
-    )
+    setup.set.write_text("(d1 silence)\n")
+    result = setup.run("stop", windows=JAM, buffer="(d1 silence)\n")
     assert result.returncode == 0, result.stderr
     assert result.stdout == "Saved set.mov\n"
+    # the sound outlasts the recording, and Claude's tab everything else
+    assert setup.closed() == ["film", "sound", "main"]
     calls = setup.calls("rex")
-    closed = [call[-1] for call in calls if call[:2] == ["window", "close"]]
-    assert closed == ["film", "sound", "main"]
-    # the recording is ended before its tab is closed
-    ended = next(i for i, call in enumerate(calls) if call[0] == "send")
+    # the recording is ended, and has finished, before any tab is closed
+    ended, waited = (
+        next(i for i, call in enumerate(calls) if call[0] == name)
+        for name in ("send", "wait")
+    )
     assert option(calls[ended], "-b") == "b-jam:recording"
-    assert ended < next(i for i, call in enumerate(calls) if "close" in call)
+    assert calls[waited][-1] == "b-jam:recording"
+    assert ended < waited < next(i for i, call in enumerate(calls) if "close" in call)
+
+
+def test_stop_saves_what_the_editor_has(setup: Setup) -> None:
+    setup.set.write_text("(d1 silence)\n")
+    result = setup.run("stop", windows=JAM, buffer="(d1 silence)\n(d2 kick)\n")
+    assert result.returncode == 0, result.stderr
+    assert setup.set.read_text() == "(d1 silence)\n(d2 kick)\n"
+    assert f"Saved {setup.set}" in result.stdout
+    assert setup.calls("extempore")[0] == ["buffer", str(setup.set)]
+    assert setup.closed() == ["film", "sound", "main"]
+
+
+def test_stop_keeps_an_editor_it_cannot_save(setup: Setup) -> None:
+    setup.set.write_text("(d1 silence)\n")
+    result = setup.run("stop", windows=JAM)
+    assert result.returncode == 1
+    assert "Couldn't read the editor's buffer" in result.stdout
+    assert setup.set.read_text() == "(d1 silence)\n"
+    assert setup.closed() == ["film", "sound"]
+
+
+def test_stop_keeps_a_recording_which_was_not_saved(setup: Setup) -> None:
+    result = setup.run(
+        "stop", windows=JAM, buffer="", capture="xtm-jam: couldn't record"
+    )
+    assert result.returncode == 1
+    assert "The recording wasn't saved" in result.stdout
+    assert setup.closed() == ["sound", "main"]
+
+
+def test_stop_leaves_an_extempore_it_did_not_start(setup: Setup) -> None:
+    result = setup.run("stop", windows={"main": JAM["main"]}, buffer="", running=True)
+    assert result.returncode == 0, result.stderr
+    assert "Left the extempore which was already running" in result.stdout
+    assert setup.closed() == ["main"]
 
 
 def test_stop_with_no_jam(setup: Setup) -> None:
     result = setup.run("stop", windows={"mine": ["shell"]})
     assert result.returncode == 1
     assert "no jam is open" in result.stderr
+
+
+def test_extempore_takes_what_follows_the_dashes(setup: Setup) -> None:
+    result = setup.run("set.xtm", "--", "--device", "Scarlett", block="here")
+    assert result.returncode == 0, result.stderr
+    assert runs(setup.made()[-1])[-3:] == ["terminal", "--device", "Scarlett"]
+    setup.run("pane", "extempore", "/x/set.xtm", "terminal", "--device", "Scarlett")
+    assert setup.calls("extempore")[-1] == ["--telemetry", "--device", "Scarlett"]
+    # one which is running already has its own
+    result = setup.run("--", "--device", "Scarlett", block="here", running=True)
+    assert "without: --device Scarlett" in result.stdout
+
+
+def test_recording_needs_macos(setup: Setup) -> None:
+    result = setup.run("-r", block="here", uname="Linux")
+    assert result.returncode == 1
+    assert "recording needs macOS" in result.stderr
+    assert setup.calls("rex") == []
+    assert not (setup.home / "scratch.xtm").exists()
+
+
+def test_an_unknown_pane(setup: Setup) -> None:
+    result = setup.run("pane", "nope", "/x/set.xtm", "terminal")
+    assert result.returncode == 1
+    assert "no pane called nope" in result.stderr
+    assert not setup.calls_file.exists()
 
 
 def test_the_panes(setup: Setup) -> None:

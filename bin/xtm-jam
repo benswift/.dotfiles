@@ -2,10 +2,10 @@
 #
 # xtm-jam --- a full-screen live coding setup for extempore, in one Rex tab.
 #
-#   xtm-jam [-t THEME] [-r] [FILE]   open it, on FILE (scratch.xtm)
-#   xtm-jam stop                     stop it all: the recording, the sound, the tabs
-#   xtm-jam record [OUT.mov]         record the screen and the sound (macOS)
-#   xtm-jam themes                   list the themes
+#   xtm-jam [-t THEME] [-r] [FILE] [-- ARGS]   open it, on FILE (scratch.xtm)
+#   xtm-jam stop                               stop it all: the recording, the sound, the tabs
+#   xtm-jam record [OUT.mov]                   record the screen and the sound (macOS)
+#   xtm-jam themes                             list the themes
 #
 # +----------------+-----------+
 # |                |  display  |   mitos on the left; extempore's telemetry
@@ -19,9 +19,12 @@
 #
 #   -t THEME  one of the theme_* functions below
 #   -r        record from the start, in a third tab
+#   ARGS      for extempore, after EXTEMPORE_ARGS below: --device Scarlett, say
 #
 # `stop` finds the panes by their labels (jam:editor and so on), in any session.
-# It closes the editor without saving, and only the extempore this started.
+# It saves the editor's buffer before it closes it, and stops only the extempore
+# this started. A tab it can't finish with (a recording which wasn't saved, a
+# buffer it couldn't read) stays open, and it says so.
 #
 # Recording is macOS's own screencapture: the main display and the system's
 # sound, encoded by the GPU. A key press in its tab stops it and saves the
@@ -32,8 +35,8 @@ set -euo pipefail
 
 # ---------------------------------------------------------------- settings ---
 
-EXTEMPORE_DIR="$HOME/projects/extemporelang/extempore"
-EXTEMPORE_ARGS=() # e.g. (--device "Scarlett" --frames 512)
+EXTEMPORE_DIR="$HOME/projects/extemporelang/extempore" # for the display and the skill
+EXTEMPORE_ARGS=()                                      # e.g. (--device "Scarlett" --frames 512)
 CLAUDE_ARGS=(--dangerously-skip-permissions)
 RECORDINGS="$HOME/Movies/xtm-jam"
 THEME=terminal
@@ -73,7 +76,10 @@ usage() {
 }
 
 self="$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")"
-extempore="$EXTEMPORE_DIR/build/extempore"
+
+# Rex starts a pane with the login environment, which may not have these. The
+# extempore is the one on PATH, which the editor and Claude run too.
+PATH="$HOME/.dotfiles/bin:$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"
 
 use_theme() {
     background="" foreground="" dim="" panel="" spectrum=""
@@ -107,29 +113,24 @@ record() {
     echo "Saved $out"
 }
 
-# What each pane runs. It is this script again, so that none of it has to be
-# quoted through Rex.
+# What each pane runs: pane WHAT FILE THEME, then extempore's own arguments. It
+# is this script again, so that none of it has to be quoted through Rex.
 pane() {
     local what=$1 file=$2
     use_theme "$3"
+    shift 3
     paint
-    # Rex starts a pane with the login environment, which may not have these
-    PATH="$HOME/.dotfiles/bin:$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"
     case $what in
     editor) exec ms "$file" ;;
-    display)
-        if [[ -n $spectrum ]]; then
-            exec "$EXTEMPORE_DIR/extras/telemetry/display.py" --colours "$spectrum"
-        fi
-        exec "$EXTEMPORE_DIR/extras/telemetry/display.py"
-        ;;
+    display) exec "$EXTEMPORE_DIR/extras/telemetry/display.py" ${spectrum:+--colours "$spectrum"} ;;
     claude)
         # --add-dir is what brings in the skill, which is the checkout's
         export EXTEMPORE_CLIENT=claude
         exec claude ${CLAUDE_ARGS[@]+"${CLAUDE_ARGS[@]}"} --add-dir "$EXTEMPORE_DIR" -- \
             "/extempore-jam The set is $(basename "$file"), in this directory. It may be empty so far. Reply with one short line to say you're ready, then wait for me."
         ;;
-    extempore) exec "$extempore" --telemetry ${EXTEMPORE_ARGS[@]+"${EXTEMPORE_ARGS[@]}"} ;;
+    extempore) exec extempore --telemetry ${EXTEMPORE_ARGS[@]+"${EXTEMPORE_ARGS[@]}"} "$@" ;;
+    *) die "no pane called $what" ;;
     esac
 }
 
@@ -150,51 +151,89 @@ jam_panes() {
     done
 }
 
-# Wait this many seconds for a pane's program to end. Its pane may go with it.
-ended() {
-    local session=$1 block=$2 tries=$(($3 * 5)) state
-    while ((tries-- > 0)); do
-        state="$("$rex" block call -s "$session" -b "$block" process 2>/dev/null </dev/null)" || return 0
-        jq -e '.last_exit != null' <<<"$state" >/dev/null && return 0
-        sleep 0.2
-    done
+# End the recording in a pane, and say where it was saved.
+end_recording() {
+    local session=$1 block=$2
+    "$rex" send -s "$session" -b "$block" q </dev/null # any key ends it
+    "$rex" wait --for 30s -s "$session" "$block" >/dev/null 2>&1 </dev/null || true
+    "$rex" capture -s "$session" -b "$block" --trim </dev/null | grep '^Saved ' && return
+    echo "The recording wasn't saved: see its tab, which is still open"
     return 1
 }
 
+# Write the buffer of the editor in a pane to its file: it may hold typing the
+# file doesn't have yet. The file is the one ms was started on, and the buffer
+# comes through the extempore the editor is connected to.
+save() {
+    local session=$1 block=$2 pid args file buffer
+    pid="$("$rex" block call -s "$session" -b "$block" process </dev/null | jq -r '.foreground.pid')"
+    args="$(ps -ww -o args= -p "$pid")"
+    file="${args#* }"
+    buffer="$(mktemp)"
+    if ! extempore buffer "$file" >"$buffer" 2>/dev/null </dev/null; then
+        rm -f "$buffer"
+        echo "Couldn't read the editor's buffer to save it: its tab is still open"
+        return 1
+    fi
+    if ! cmp -s "$buffer" "$file"; then
+        cat "$buffer" >"$file"
+        echo "Saved $file"
+    fi
+    rm -f "$buffer"
+}
+
 stop() {
-    local panes name session window block closed="" tries=15
+    local panes name session window block kept="" closed="" ours=0 tries=25
     find_rex
-    # In this order: the recording, so that it has the end of the music, then
-    # extempore, then the tab with Claude, who may be the one running this.
-    panes="$(jam_panes | sort -r)"
+    panes="$(jam_panes)"
     [[ -n $panes ]] || die "no jam is open"
 
+    # The tabs of the panes called $1, or of every pane.
+    close_tabs() {
+        while IFS=$'\t' read -r name session window block; do
+            [[ -z ${1:-} || $name == "$1" ]] || continue
+            [[ " $kept $closed " != *" $window "* ]] || continue
+            closed+=" $window"
+            "$rex" window close -s "$session" "$window" </dev/null
+        done <<<"$panes"
+    }
+
+    # The recording ends before the sound does, and the buffer is saved while
+    # there is an extempore to ask the editor for it.
     while IFS=$'\t' read -r name session window block; do
-        [[ " $closed " != *" $window "* ]] || continue
-        closed+=" $window"
-        if [[ $name == recording ]]; then
-            "$rex" send -s "$session" -b "$block" q </dev/null # any key ends it
-            if ! ended "$session" "$block" 30; then
-                echo "The recording hasn't finished saving: its tab is still open"
-                continue
-            fi
-            "$rex" capture -s "$session" -b "$block" --trim </dev/null | grep '^Saved ' ||
-                echo "The recording had already stopped"
-        fi
-        "$rex" window close -s "$session" "$window" </dev/null
+        case $name in
+        recording) end_recording "$session" "$block" || kept+=" $window" ;;
+        editor) save "$session" "$block" || kept+=" $window" ;;
+        extempore) ours=1 ;;
+        esac
     done <<<"$panes"
 
-    while "$extempore" status >/dev/null 2>&1; do
-        ((tries-- > 0)) || die "an extempore is still running, which xtm-jam didn't start"
-        sleep 0.2
-    done
+    close_tabs recording
+    close_tabs extempore
+    if ((ours)); then
+        while extempore status >/dev/null 2>&1; do
+            if ((tries-- == 0)); then
+                echo "xtm-jam: extempore hasn't stopped" >&2
+                kept+=" extempore"
+                break
+            fi
+            sleep 0.2
+        done
+    elif extempore status >/dev/null 2>&1; then
+        echo "Left the extempore which was already running"
+    fi
+    # last, the tab with Claude, who may be the one running this
+    close_tabs
+    [[ -z $kept ]]
 }
 
 open_all() {
     local file=$1 recording=$2 dir made editor display
+    shift 2
     use_theme "$THEME"
+    ((! recording)) || [[ $(uname) == Darwin ]] || die "recording needs macOS"
     find_rex
-    [[ -x $extempore ]] || die "no extempore at $extempore (build it, or change EXTEMPORE_DIR)"
+    extempore version >/dev/null 2>&1 || die "the extempore on PATH doesn't run: is the checkout built?"
 
     mkdir -p "$(dirname "$file")"
     dir="$(cd "$(dirname "$file")" && pwd -P)"
@@ -221,12 +260,12 @@ open_all() {
     "$rex" split "${in_session[@]}" -b "$display" --split=below --ratio "$CLAUDE_HEIGHT" \
         --label jam:claude --focus=false -c "$dir" --json -- "$self" pane claude "$file" "$THEME" >/dev/null
 
-    if "$extempore" status >/dev/null 2>&1; then
-        "$extempore" send '(sys:telemetry-start)' >/dev/null
-        echo "Using the extempore which is already running"
+    if extempore status >/dev/null 2>&1; then
+        extempore send '(sys:telemetry-start)' >/dev/null
+        echo "Using the extempore which is already running${1:+, without: $*}"
     else
         made="$("$rex" window new "${in_session[@]}" extempore --focus=false --keep-open -c "$dir" --json \
-            -- "$self" pane extempore "$file" terminal)"
+            -- "$self" pane extempore "$file" terminal "$@")"
         label_pane "$(jq -er '.block_ids[0]' <<<"$made")" extempore
     fi
     if ((recording)); then
@@ -261,6 +300,16 @@ pane)
     ;;
 esac
 
+# what follows -- is extempore's
+opts=()
+while (($#)) && [[ $1 != -- ]]; do
+    opts+=("$1")
+    shift
+done
+(($# == 0)) || shift
+extempore_args=("$@")
+set -- ${opts[@]+"${opts[@]}"}
+
 recording=0
 while getopts "t:rh" opt; do
     case $opt in
@@ -272,4 +321,4 @@ while getopts "t:rh" opt; do
 done
 shift $((OPTIND - 1))
 [[ $# -le 1 ]] || usage 2 >&2
-open_all "${1:-scratch.xtm}" "$recording"
+open_all "${1:-scratch.xtm}" "$recording" ${extempore_args[@]+"${extempore_args[@]}"}
