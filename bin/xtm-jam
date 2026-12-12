@@ -35,7 +35,7 @@ set -euo pipefail
 EXTEMPORE_DIR="$HOME/projects/extemporelang/extempore"
 EXTEMPORE_ARGS=() # e.g. (--device "Scarlett" --frames 512)
 CLAUDE_ARGS=(--dangerously-skip-permissions)
-RECORDINGS="$HOME/Movies"
+RECORDINGS="$HOME/Movies/xtm-jam"
 THEME=terminal
 
 SIDE_WIDTH=42    # per cent of the tab, for the display and Claude
