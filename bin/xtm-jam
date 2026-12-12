@@ -3,6 +3,7 @@
 # xtm-jam --- a full-screen live coding setup for extempore, in one Rex tab.
 #
 #   xtm-jam [-t THEME] [-r] [FILE]   open it, on FILE (scratch.xtm)
+#   xtm-jam stop                     stop it all: the recording, the sound, the tabs
 #   xtm-jam record [OUT.mov]         record the screen and the sound (macOS)
 #   xtm-jam themes                   list the themes
 #
@@ -18,6 +19,9 @@
 #
 #   -t THEME  one of the theme_* functions below
 #   -r        record from the start, in a third tab
+#
+# `stop` finds the panes by their labels (jam:editor and so on), in any session.
+# It closes the editor without saving, and only the extempore this started.
 #
 # Recording is macOS's own screencapture: the main display and the system's
 # sound, encoded by the GPU. A key press in its tab stops it and saves the
@@ -129,13 +133,67 @@ pane() {
     esac
 }
 
-open_all() {
-    local file=$1 recording=$2 rex dir made editor display
-    use_theme "$THEME"
-
+find_rex() {
     rex="$(command -v rex)" ||
         rex="/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
     [[ -x $rex ]] || die "no rex found"
+}
+
+# A jam's panes, as lines of: name, session, window and block.
+jam_panes() {
+    local session
+    "$rex" ls --json | jq -r '.sessions[].session_id' | while read -r session; do
+        "$rex" session inspect "$session" --json </dev/null | jq -r --arg session "$session" '
+            .windows[]? | .window_id as $window | .layers[].blocks[]
+            | select(.label | startswith("jam:"))
+            | [(.label | ltrimstr("jam:")), $session, $window, .block_id] | @tsv'
+    done
+}
+
+# Wait this many seconds for a pane's program to end. Its pane may go with it.
+ended() {
+    local session=$1 block=$2 tries=$(($3 * 5)) state
+    while ((tries-- > 0)); do
+        state="$("$rex" block call -s "$session" -b "$block" process 2>/dev/null </dev/null)" || return 0
+        jq -e '.last_exit != null' <<<"$state" >/dev/null && return 0
+        sleep 0.2
+    done
+    return 1
+}
+
+stop() {
+    local panes name session window block closed="" tries=15
+    find_rex
+    # In this order: the recording, so that it has the end of the music, then
+    # extempore, then the tab with Claude, who may be the one running this.
+    panes="$(jam_panes | sort -r)"
+    [[ -n $panes ]] || die "no jam is open"
+
+    while IFS=$'\t' read -r name session window block; do
+        [[ " $closed " != *" $window "* ]] || continue
+        closed+=" $window"
+        if [[ $name == recording ]]; then
+            "$rex" send -s "$session" -b "$block" q </dev/null # any key ends it
+            if ! ended "$session" "$block" 30; then
+                echo "The recording hasn't finished saving: its tab is still open"
+                continue
+            fi
+            "$rex" capture -s "$session" -b "$block" --trim </dev/null | grep '^Saved ' ||
+                echo "The recording had already stopped"
+        fi
+        "$rex" window close -s "$session" "$window" </dev/null
+    done <<<"$panes"
+
+    while "$extempore" status >/dev/null 2>&1; do
+        ((tries-- > 0)) || die "an extempore is still running, which xtm-jam didn't start"
+        sleep 0.2
+    done
+}
+
+open_all() {
+    local file=$1 recording=$2 dir made editor display
+    use_theme "$THEME"
+    find_rex
     [[ -x $extempore ]] || die "no extempore at $extempore (build it, or change EXTEMPORE_DIR)"
 
     mkdir -p "$(dirname "$file")"
@@ -144,6 +202,7 @@ open_all() {
     [[ -e $file ]] || printf ';; %s\n\n' "$(basename "$file")" >"$file"
 
     local in_session=() label
+    label_pane() { "$rex" block rename "${in_session[@]}" "$1" "jam:$2" >/dev/null; }
     label="$(basename "$file" .xtm)"
     if [[ -n ${REX_BLOCK:-} ]]; then
         in_session=(-s "$REX_BLOCK")
@@ -154,23 +213,26 @@ open_all() {
         editor="$(jq -er '.initial_windows[0].block_ids[0]' <<<"$made")"
         in_session=(-s "$(jq -er '.session_id' <<<"$made")")
     fi
+    label_pane "$editor" editor
 
     display="$("$rex" split "${in_session[@]}" -b "$editor" --split=right --ratio "$SIDE_WIDTH" \
-        --label display --focus=false -c "$dir" --json -- "$self" pane display "$file" "$THEME" |
+        --label jam:display --focus=false -c "$dir" --json -- "$self" pane display "$file" "$THEME" |
         jq -er '.block_ids[0]')"
     "$rex" split "${in_session[@]}" -b "$display" --split=below --ratio "$CLAUDE_HEIGHT" \
-        --label claude --focus=false -c "$dir" --json -- "$self" pane claude "$file" "$THEME" >/dev/null
+        --label jam:claude --focus=false -c "$dir" --json -- "$self" pane claude "$file" "$THEME" >/dev/null
 
     if "$extempore" status >/dev/null 2>&1; then
         "$extempore" send '(sys:telemetry-start)' >/dev/null
         echo "Using the extempore which is already running"
     else
-        "$rex" window new "${in_session[@]}" extempore --focus=false --keep-open -c "$dir" --json \
-            -- "$self" pane extempore "$file" terminal >/dev/null
+        made="$("$rex" window new "${in_session[@]}" extempore --focus=false --keep-open -c "$dir" --json \
+            -- "$self" pane extempore "$file" terminal)"
+        label_pane "$(jq -er '.block_ids[0]' <<<"$made")" extempore
     fi
     if ((recording)); then
-        "$rex" window new "${in_session[@]}" recording --focus=false --keep-open -c "$dir" --json \
-            -- "$self" record >/dev/null
+        made="$("$rex" window new "${in_session[@]}" recording --focus=false --keep-open -c "$dir" --json \
+            -- "$self" record)"
+        label_pane "$(jq -er '.block_ids[0]' <<<"$made")" recording
     fi
 
     if [[ -z ${REX_BLOCK:-} ]]; then
@@ -183,6 +245,10 @@ open_all() {
 case ${1:-} in
 record)
     record "${2:-}"
+    exit
+    ;;
+stop)
+    stop
     exit
     ;;
 themes)
