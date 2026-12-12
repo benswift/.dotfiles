@@ -1,9 +1,11 @@
 # term16_dark, with code lit as it runs in extempore. Its language server sends
 # semantic tokens: a running name is function.async, a name at the instant its
-# callback runs is an async event and a pattern's sounding step a modified one.
-# ANSI-only, like its parent.
+# callback runs is an async event, a pattern's sounding step a modified one and
+# each line of a form as it is evaluated function.modification. ANSI-only, like
+# its parent.
 inherits = "term16_dark"
 
 "function.async" = { modifiers = ["bold", "underlined"] }
 "variable.other.member.async" = { fg = "black", bg = "light-blue", modifiers = ["bold"] }
 "variable.other.member.modification" = { fg = "light-yellow", bg = "gray", modifiers = ["bold"] }
+"function.modification" = { fg = "black", bg = "light-gray" }

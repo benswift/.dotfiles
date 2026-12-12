@@ -30,9 +30,6 @@ enable = true
 
 [keys.normal]
 D = ["extend_to_line_end", "delete_selection"]
-# `,e`'s second half (below); F12 is free, and a key is the only way to run a
-# custom command from inside a macro.
-F12 = ":extempore-flash-eval"
 
 [keys.normal.space]
 f = ":write"
@@ -42,14 +39,10 @@ x = ":write-quit"
 # Evaluate in a running extempore through its language server (extempore lsp).
 # Eval takes the selection's whole lines when it spans several, and otherwise
 # the top-level form at the cursor. The server puts a tick after each form which
-# is evaluated as written (an inlay hint).
-#
-# `,e` flashes the form it evaluates: save the cursor to the jumplist, select
-# the form (`maf`), then F12 evaluates it and jumps back after a pause. The
-# pause works because a custom command waits for each %sh expansion while the
-# editor keeps drawing; a keymap sequence would not wait.
+# is evaluated as written (an inlay hint), and lights the form for an instant
+# (themes/live.toml).
 [keys.normal.","]
-e = "@<C-s>maf<F12>"
+e = ':lsp-workspace-command extempore.eval {"uri":"file://%{file_path_absolute}","lines":[%{selection_line_start},%{selection_line_end}]}'
 b = ':lsp-workspace-command extempore.evalBuffer {"uri":"file://%{file_path_absolute}"}'
 i = ':lsp-workspace-command extempore.interrupt'
 
@@ -59,14 +52,3 @@ e = ':lsp-workspace-command extempore.eval {"uri":"file://%{file_path_absolute}"
 [keys.normal.g]
 o = "jump_forward"
 O = "jump_backward"
-
-# flip_selections makes the selection differ from the saved cursor even when
-# `maf` finds no form, so jump_backward always lands on the saved cursor rather
-# than skipping past it to an older jump.
-[commands]
-":extempore-flash-eval" = [
-  "flip_selections",
-  ':lsp-workspace-command extempore.eval {"uri":"file://%{file_path_absolute}","lines":[%{selection_line_start},%{selection_line_end}]}',
-  ":noop %sh{sleep 0.15}",
-  "jump_backward",
-]
