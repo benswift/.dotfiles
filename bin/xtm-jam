@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 #
-# xtm-live --- a full-screen live coding setup for extempore, in one Rex tab.
+# xtm-jam --- a full-screen live coding setup for extempore, in one Rex tab.
 #
-#   xtm-live [-t THEME] [-r] [FILE]   open it, on FILE (scratch.xtm)
-#   xtm-live record [OUT.mov]         record the screen and the sound (macOS)
-#   xtm-live themes                   list the themes
+#   xtm-jam [-t THEME] [-r] [FILE]   open it, on FILE (scratch.xtm)
+#   xtm-jam record [OUT.mov]         record the screen and the sound (macOS)
+#   xtm-jam themes                   list the themes
 #
 # +----------------+-----------+
 # |                |  display  |   mitos on the left; extempore's telemetry
@@ -59,12 +59,12 @@ theme_ice() {
 # ----------------------------------------------------------------------------
 
 die() {
-    echo "xtm-live: $*" >&2
+    echo "xtm-jam: $*" >&2
     exit 1
 }
 
 usage() {
-    sed -n '/^#   xtm-live/s/^#   //p' "$0"
+    sed -n '/^#   xtm-jam/s/^#   //p' "$0"
     exit "${1:-0}"
 }
 
@@ -74,7 +74,7 @@ extempore="$EXTEMPORE_DIR/build/extempore"
 use_theme() {
     background="" foreground="" dim="" panel="" spectrum=""
     red="" green="" yellow="" blue="" magenta="" cyan=""
-    declare -F "theme_$1" >/dev/null || die "no theme called $1 (xtm-live themes)"
+    declare -F "theme_$1" >/dev/null || die "no theme called $1 (xtm-jam themes)"
     "theme_$1"
 }
 
@@ -93,7 +93,7 @@ paint() {
 
 record() {
     [[ $(uname) == Darwin ]] || die "recording needs macOS"
-    local out="${1:-$RECORDINGS/xtm-live-$(date +%Y-%m-%d-%H%M%S).mov}"
+    local out="${1:-$RECORDINGS/xtm-jam-$(date +%Y-%m-%d-%H%M%S).mov}"
     mkdir -p "$(dirname "$out")"
     echo "Recording the main display and the system's sound to $out"
     # -A (the system's sound) is new in macOS 27

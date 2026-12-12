@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).parents[1] / "bin" / "xtm-live"
+SCRIPT = Path(__file__).parents[1] / "bin" / "xtm-jam"
 
 # Each stand-in writes down how it was called. rex's blocks are numbered in the
 # order they are made.
