@@ -1,0 +1,209 @@
+#!/usr/bin/env bash
+#
+# xtm-live --- a full-screen live coding setup for extempore, in one Rex tab.
+#
+#   xtm-live [-t THEME] [-r] [FILE]   open it, on FILE (scratch.xtm)
+#   xtm-live record [OUT.mov]         record the screen and the sound (macOS)
+#   xtm-live themes                   list the themes
+#
+# +----------------+-----------+
+# |                |  display  |   mitos on the left; extempore's telemetry
+# |     mitos      +-----------+   display over Claude, with the extempore-jam
+# |                |  claude   |   skill loaded, on the right.
+# +----------------+-----------+
+#
+# Extempore itself runs in a tab of its own, so that quitting the editor never
+# stops the sound. If one is already running, that one is used. Run in a Rex
+# terminal it opens a tab beside this one; run elsewhere, a new session.
+#
+#   -t THEME  one of the theme_* functions below
+#   -r        record from the start, in a third tab
+#
+# Recording is macOS's own screencapture: the main display and the system's
+# sound, encoded by the GPU. A key press in its tab stops it and saves the
+# file. macOS asks once to let Rex record the screen. Turn on a Focus first, or
+# notification sounds are recorded too.
+
+set -euo pipefail
+
+# ---------------------------------------------------------------- settings ---
+
+EXTEMPORE_DIR="$HOME/projects/extemporelang/extempore"
+EXTEMPORE_ARGS=() # e.g. (--device "Scarlett" --frames 512)
+CLAUDE_ARGS=(--dangerously-skip-permissions)
+RECORDINGS="$HOME/Movies"
+THEME=terminal
+
+SIDE_WIDTH=42    # per cent of the tab, for the display and Claude
+CLAUDE_HEIGHT=50 # per cent of that side
+
+# A theme is the colours of every pane, as RRGGBB. The editor uses the terminal's
+# own sixteen: keywords are magenta, functions blue, strings and symbols green
+# and numbers yellow. `dim` is comments and `panel` is behind code which is lit.
+# `spectrum` is what the display draws in, bottom to top.
+
+theme_terminal() { :; } # whatever Rex has
+
+theme_ember() {
+    background=140d09 foreground=e4dad0 dim=94857a panel=5a2f16
+    red=d9503f green=ffe2b8 yellow=ff9a5c blue=fbad41 magenta=f6821f cyan=ecc896
+    spectrum=963714,f6821f,fbad41,ffe2b8
+}
+
+theme_ice() {
+    background=0a1018 foreground=d5e0ea dim=76889a panel=1f3550
+    red=e0607a green=a8e6cf yellow=c9d6ff blue=7cc4ff magenta=9aa5ff cyan=8fe3f0
+    spectrum=1f4e79,3a8fd0,7cc4ff,d8f3ff
+}
+
+# ----------------------------------------------------------------------------
+
+die() {
+    echo "xtm-live: $*" >&2
+    exit 1
+}
+
+usage() {
+    sed -n '/^#   xtm-live/s/^#   //p' "$0"
+    exit "${1:-0}"
+}
+
+self="$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")"
+extempore="$EXTEMPORE_DIR/build/extempore"
+
+use_theme() {
+    background="" foreground="" dim="" panel="" spectrum=""
+    red="" green="" yellow="" blue="" magenta="" cyan=""
+    declare -F "theme_$1" >/dev/null || die "no theme called $1 (xtm-live themes)"
+    "theme_$1"
+}
+
+# Set this terminal's colours. Rex keeps them for as long as the pane is open,
+# over the app's own theme.
+paint() {
+    [[ -n $background ]] || return 0
+    local n=0 hex codes=""
+    for hex in "$background" "$red" "$green" "$yellow" "$blue" "$magenta" "$cyan" "$dim" \
+        "$panel" "$red" "$green" "$yellow" "$blue" "$magenta" "$cyan" "$foreground"; do
+        codes+=";$n;#$hex"
+        n=$((n + 1))
+    done
+    printf '\033]4%s\007\033]10;#%s\007\033]11;#%s\007' "$codes" "$foreground" "$background"
+}
+
+record() {
+    [[ $(uname) == Darwin ]] || die "recording needs macOS"
+    local out="${1:-$RECORDINGS/xtm-live-$(date +%Y-%m-%d-%H%M%S).mov}"
+    mkdir -p "$(dirname "$out")"
+    echo "Recording the main display and the system's sound to $out"
+    # -A (the system's sound) is new in macOS 27
+    screencapture -v -A -x "$out" ||
+        die "couldn't record: allow Rex in System Settings, Privacy & Security, Screen & System Audio Recording, then reopen it"
+    [[ -s $out ]] || die "nothing was recorded"
+    echo "Saved $out"
+}
+
+# What each pane runs. It is this script again, so that none of it has to be
+# quoted through Rex.
+pane() {
+    local what=$1 file=$2
+    use_theme "$3"
+    paint
+    # Rex starts a pane with the login environment, which may not have these
+    PATH="$HOME/.dotfiles/bin:$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"
+    case $what in
+    editor) exec ms "$file" ;;
+    display)
+        if [[ -n $spectrum ]]; then
+            exec "$EXTEMPORE_DIR/extras/telemetry/display.py" --colours "$spectrum"
+        fi
+        exec "$EXTEMPORE_DIR/extras/telemetry/display.py"
+        ;;
+    claude)
+        # --add-dir is what brings in the skill, which is the checkout's
+        export EXTEMPORE_CLIENT=claude
+        exec claude ${CLAUDE_ARGS[@]+"${CLAUDE_ARGS[@]}"} --add-dir "$EXTEMPORE_DIR" -- \
+            "/extempore-jam The set is $(basename "$file"), in this directory. It may be empty so far. Reply with one short line to say you're ready, then wait for me."
+        ;;
+    extempore) exec "$extempore" --telemetry ${EXTEMPORE_ARGS[@]+"${EXTEMPORE_ARGS[@]}"} ;;
+    esac
+}
+
+open_all() {
+    local file=$1 recording=$2 rex dir made editor display
+    use_theme "$THEME"
+
+    rex="$(command -v rex)" ||
+        rex="/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
+    [[ -x $rex ]] || die "no rex found"
+    [[ -x $extempore ]] || die "no extempore at $extempore (build it, or change EXTEMPORE_DIR)"
+
+    mkdir -p "$(dirname "$file")"
+    dir="$(cd "$(dirname "$file")" && pwd -P)"
+    file="$dir/$(basename "$file")"
+    [[ -e $file ]] || printf ';; %s\n\n' "$(basename "$file")" >"$file"
+
+    local in_session=() label
+    label="$(basename "$file" .xtm)"
+    if [[ -n ${REX_BLOCK:-} ]]; then
+        in_session=(-s "$REX_BLOCK")
+        made="$("$rex" window new "${in_session[@]}" "$label" -c "$dir" --json -- "$self" pane editor "$file" "$THEME")"
+        editor="$(jq -er '.block_ids[0]' <<<"$made")"
+    else
+        made="$("$rex" new "$label" --window "$label" -c "$dir" --json -- "$self" pane editor "$file" "$THEME")"
+        editor="$(jq -er '.initial_windows[0].block_ids[0]' <<<"$made")"
+        in_session=(-s "$(jq -er '.session_id' <<<"$made")")
+    fi
+
+    display="$("$rex" split "${in_session[@]}" -b "$editor" --split=right --ratio "$SIDE_WIDTH" \
+        --label display --focus=false -c "$dir" --json -- "$self" pane display "$file" "$THEME" |
+        jq -er '.block_ids[0]')"
+    "$rex" split "${in_session[@]}" -b "$display" --split=below --ratio "$CLAUDE_HEIGHT" \
+        --label claude --focus=false -c "$dir" --json -- "$self" pane claude "$file" "$THEME" >/dev/null
+
+    if "$extempore" status >/dev/null 2>&1; then
+        "$extempore" send '(sys:telemetry-start)' >/dev/null
+        echo "Using the extempore which is already running"
+    else
+        "$rex" window new "${in_session[@]}" extempore --focus=false --keep-open -c "$dir" --json \
+            -- "$self" pane extempore "$file" terminal >/dev/null
+    fi
+    if ((recording)); then
+        "$rex" window new "${in_session[@]}" recording --focus=false --keep-open -c "$dir" --json \
+            -- "$self" record >/dev/null
+    fi
+
+    if [[ -z ${REX_BLOCK:-} ]]; then
+        # only if the app allows remote control
+        "$rex" "do" session.select session_id="${in_session[1]}" >/dev/null 2>&1 ||
+            echo "Opened the session $label in Rex"
+    fi
+}
+
+case ${1:-} in
+record)
+    record "${2:-}"
+    exit
+    ;;
+themes)
+    declare -F | sed -n 's/^declare -f theme_//p'
+    exit
+    ;;
+pane)
+    shift
+    pane "$@"
+    ;;
+esac
+
+recording=0
+while getopts "t:rh" opt; do
+    case $opt in
+    t) THEME=$OPTARG ;;
+    r) recording=1 ;;
+    h) usage ;;
+    *) usage 2 >&2 ;;
+    esac
+done
+shift $((OPTIND - 1))
+[[ $# -le 1 ]] || usage 2 >&2
+open_all "${1:-scratch.xtm}" "$recording"
