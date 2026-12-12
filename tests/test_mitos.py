@@ -49,11 +49,15 @@ def health(*args: str) -> str:
     return ANSI.sub("", result.stdout + result.stderr)
 
 
+def reported(report: str, what: str) -> list[str]:
+    """What the report says of each item called `what`, less its ✓ or ·."""
+    return re.findall(rf"^  \S {re.escape(what)}  +(.*)$", report, re.MULTILINE)
+
+
 def runtime_dirs() -> list[Path]:
-    for line in health().splitlines():
-        if line.startswith("Runtime directories:"):
-            return [Path(part) for part in line.split(":", 1)[1].strip().split(";")]
-    raise AssertionError("ms --health reports no runtime directories")
+    found = [Path(path) for path in reported(health(), "search path")]
+    assert found, "ms --health reports no runtime directories"
+    return found
 
 
 def test_ms_is_the_pinned_release() -> None:
@@ -68,9 +72,10 @@ def test_ms_is_the_pinned_release() -> None:
 def test_config_loads_cleanly() -> None:
     report = health()
     assert "malformed" not in report, f"mitos rejected mitos/config.toml:\n{report}"
-    assert f"Config file: {Path.home() / '.config' / 'mitos' / 'config.toml'}" in (
-        report
-    ), f"mitos is not reading ~/.config/mitos --- run create_symlinks.sh:\n{report}"
+    config = Path.home() / ".config" / "mitos" / "config.toml"
+    assert reported(report, "config") == [str(config)], (
+        f"mitos is not reading ~/.config/mitos --- run create_symlinks.sh:\n{report}"
+    )
 
 
 def test_query_overrides_are_searched_first() -> None:
@@ -100,8 +105,8 @@ def test_custom_grammar_is_built(name: str) -> None:
 @pytest.mark.parametrize("name", LANGUAGE_NAMES)
 def test_language_parses_and_highlights(name: str) -> None:
     report = health(name)
-    assert "Tree-sitter parser: ✓" in report, f"no parser for {name}:\n{report}"
-    assert "Highlight queries: ✓" in report, f"no highlights for {name}:\n{report}"
+    assert "✓ parser " in report, f"no parser for {name}:\n{report}"
+    assert "✓ Highlight " in report, f"no highlights for {name}:\n{report}"
 
 
 if __name__ == "__main__":

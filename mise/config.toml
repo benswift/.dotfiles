@@ -17,7 +17,7 @@ yazi = "latest"
 zoxide = "latest"
 # The editor (`ms`). Pinned: Mitos renames commands and settings between
 # releases without keeping the old names, so read its changelog before bumping.
-"github:mitos-editor/mitos" = "0.2.1"
+"github:mitos-editor/mitos" = "0.3.0"
 # helix is deliberately absent: bin/helix-build compiles it from the main
 # commit pinned in helix/pinned-rev, because upstream has not tagged a
 # release since 25.07.1 and ships no nightly. Do not add it back --- mise
