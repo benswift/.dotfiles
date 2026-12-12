@@ -1,5 +1,6 @@
-# ANSI-only, so mitos takes the terminal's palette like everything else.
-theme = "term16_dark"
+# ANSI-only, so mitos takes the terminal's palette like everything else. It is
+# term16_dark plus colours for extempore code as it runs (themes/live.toml).
+theme = "live"
 
 [editor.cursor]
 highlight-line = true

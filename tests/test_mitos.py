@@ -89,9 +89,13 @@ def test_query_overrides_are_searched_first() -> None:
 def test_configured_theme_exists() -> None:
     theme = toml(CONFIG_TOML).get("theme")
     assert theme, "mitos/config.toml names no theme"
-    assert any((d / "themes" / f"{theme}.toml").is_file() for d in runtime_dirs()), (
-        f"theme {theme!r} is gone from this mitos release"
-    )
+    # its own themes, then the release's; and one may inherit from another
+    places = [CONFIG_TOML.parent, *runtime_dirs()]
+    while theme:
+        found = [d / "themes" / f"{theme}.toml" for d in places]
+        files = [path for path in found if path.is_file()]
+        assert files, f"theme {theme!r} is gone from this mitos release"
+        theme = toml(files[0]).get("inherits")
 
 
 @pytest.mark.parametrize("name", GRAMMAR_NAMES)
