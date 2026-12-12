@@ -39,9 +39,9 @@ v = "file_picker"
 x = ":write-quit"
 
 # Evaluate in a running extempore through its language server (extempore lsp).
-# Mitos counts lines from 1 and LSP from 0, hence the %sh arithmetic. Eval sends
-# the selection's whole lines when it spans several, and otherwise an empty
-# range, which the server takes as the top-level form at the cursor.
+# Eval takes the selection's whole lines when it spans several, and otherwise
+# the top-level form at the cursor. The server puts a tick after each form which
+# is evaluated as written (an inlay hint).
 #
 # `,e` flashes the form it evaluates: save the cursor to the jumplist, select
 # the form (`maf`), then F12 evaluates it and jumps back after a pause. The
@@ -53,7 +53,7 @@ b = ':lsp-workspace-command extempore.evalBuffer {"uri":"file://%{file_path_abso
 i = ':lsp-workspace-command extempore.interrupt'
 
 [keys.select.","]
-e = ':lsp-workspace-command extempore.eval {"uri":"file://%{file_path_absolute}","range":{"start":{"line":%sh{echo $((%{selection_line_start}-1))},"character":0},"end":{"line":%sh{echo $((%{selection_line_start}==%{selection_line_end}?%{selection_line_start}-1:%{selection_line_end}))},"character":0}}}'
+e = ':lsp-workspace-command extempore.eval {"uri":"file://%{file_path_absolute}","lines":[%{selection_line_start},%{selection_line_end}]}'
 
 [keys.normal.g]
 o = "jump_forward"
@@ -65,7 +65,7 @@ O = "jump_backward"
 [commands]
 ":extempore-flash-eval" = [
   "flip_selections",
-  ':lsp-workspace-command extempore.eval {"uri":"file://%{file_path_absolute}","range":{"start":{"line":%sh{echo $((%{selection_line_start}-1))},"character":0},"end":{"line":%sh{echo $((%{selection_line_start}==%{selection_line_end}?%{selection_line_start}-1:%{selection_line_end}))},"character":0}}}',
+  ':lsp-workspace-command extempore.eval {"uri":"file://%{file_path_absolute}","lines":[%{selection_line_start},%{selection_line_end}]}',
   ":noop %sh{sleep 0.15}",
   "jump_backward",
 ]
