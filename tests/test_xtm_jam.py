@@ -42,6 +42,8 @@ if name == "rex":
         print(json.dumps({"block_ids": [block]}))
 if name == "uname":
     print(os.environ["UNAME"])
+if name == "screencapture":
+    Path(args[-1]).write_text("a film")
 if name == "ps":
     print("ms", os.environ["SET"])
 if args == ["status"]:
@@ -65,6 +67,7 @@ class Setup:
             home / "fake/extempore",
             home / "fake/ps",
             home / "fake/uname",
+            home / "fake/screencapture",
             home / ".local/bin/ms",
             home / ".local/bin/claude",
             home / "projects/extemporelang/extempore/extras/telemetry/display.py",
@@ -230,8 +233,21 @@ def test_an_extempore_which_is_running_is_used(setup: Setup) -> None:
 
 
 def test_recording_has_a_tab(setup: Setup) -> None:
-    assert setup.run("-r", block="here").returncode == 0
-    assert setup.made()[-1][-1] == "record"
+    assert setup.run("-r", "sets/gig.xtm", block="here").returncode == 0
+    recording = setup.made()[-1]
+    assert recording[-1] == "record"
+    # where it was run from, wherever the set is
+    assert option(recording, "-c") == str(setup.home)
+
+
+def test_a_recording_goes_in_the_current_directory(setup: Setup) -> None:
+    result = setup.run("record")
+    assert result.returncode == 0, result.stderr
+    (film,) = setup.home.glob("*.mov")
+    assert f"Saved {film}" in result.stdout
+    assert film.name.startswith("xtm-jam-20")
+    assert setup.run("record", "films/gig.mov").returncode == 0
+    assert (setup.home / "films/gig.mov").exists()
 
 
 JAM = {

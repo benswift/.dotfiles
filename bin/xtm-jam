@@ -31,8 +31,9 @@
 # buffer it couldn't read) stays open, and it says so.
 #
 # Recording is macOS's own screencapture: the main display and the system's
-# sound, encoded by the GPU. A key press in its tab stops it and saves the
-# file. macOS asks once to let Rex record the screen. Turn on a Focus first, or
+# sound, encoded by the GPU. It goes in the directory xtm-jam is run from, as
+# xtm-jam-DATE-TIME.mov. A key press in its tab stops it and saves the file.
+# macOS asks once to let Rex record the screen. Turn on a Focus first, or
 # notification sounds are recorded too.
 
 set -euo pipefail
@@ -43,7 +44,6 @@ EXTEMPORE_DIR="$HOME/projects/extemporelang/extempore" # for the display and the
 EXTEMPORE_ARGS=()                                      # e.g. (--device "Scarlett" --frames 512)
 CLAUDE_ARGS=(--dangerously-skip-permissions)
 SAMPLE_PACKS="$HOME/projects/extemporelang/extempore-sample-packs" # its open and private packs
-RECORDINGS="$HOME/Movies/xtm-jam"
 THEME=terminal
 
 SIDE_WIDTH=42    # per cent of the tab, for the display and Claude
@@ -108,7 +108,7 @@ paint() {
 
 record() {
     [[ $(uname) == Darwin ]] || die "recording needs macOS"
-    local out="${1:-$RECORDINGS/xtm-jam-$(date +%Y-%m-%d-%H%M%S).mov}"
+    local out="${1:-$PWD/xtm-jam-$(date +%Y-%m-%d-%H%M%S).mov}"
     mkdir -p "$(dirname "$out")"
     echo "Recording the main display and the system's sound to $out"
     # -A (the system's sound) is new in macOS 27
@@ -298,7 +298,7 @@ open_all() {
         label_pane "$(jq -er '.block_ids[0]' <<<"$made")" extempore
     fi
     if ((recording)); then
-        made="$("$rex" window new "${in_session[@]}" recording --focus=false --keep-open -c "$dir" --json \
+        made="$("$rex" window new "${in_session[@]}" recording --focus=false --keep-open -c "$PWD" --json \
             -- "$self" record)"
         label_pane "$(jq -er '.block_ids[0]' <<<"$made")" recording
     fi
