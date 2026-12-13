@@ -231,6 +231,32 @@ def test_a_short_index_aborts_without_writing(library: dict[str, Path]) -> None:
     assert not any(library["vault"].iterdir())
 
 
+def test_a_listed_document_with_no_page(library: dict[str, Path]) -> None:
+    write_library(library["cache"], "Staff leave", with_form=True)
+    form = library["cache"] / "html" / "ANUP_000003.html"
+    html = form.read_text()
+    form.unlink()
+    missing = library["cache"] / "html" / "ANUP_000003.html.404"
+    missing.touch()
+    sync(library)  # new to the library: skipped
+    vault = library["vault"]
+    assert (vault / "policies" / "staff-leave.md").is_file()
+    assert not (vault / "forms").exists()
+
+    missing.unlink()
+    form.write_text(html)
+    sync(library)
+    record = vault / "forms" / "leave-application.md"
+    assert record.is_file()
+
+    form.unlink()
+    missing.touch()
+    with pytest.raises(subprocess.CalledProcessError) as failed:
+        sync(library)  # already mirrored: aborts, keeping the record
+    assert "ANUP_000003: listed, but has no page" in failed.value.stderr
+    assert record.is_file()
+
+
 def mirror(vault: Path, path: str, **fields: str) -> None:
     lines = "".join(f"{k}: '{v}'\n" for k, v in fields.items())
     (vault / path).parent.mkdir(parents=True, exist_ok=True)

@@ -45,7 +45,9 @@ side as backlinks.
 
 It aborts before writing anything if the index lists fewer than
 --min-documents (a broken index would otherwise delete the vault), or if any
-fetch fails or a page doesn't parse. --cache DIR keeps every response there
+fetch fails or a page doesn't parse. The library can list a new document before
+its page exists: that one is skipped with a warning, but a document the vault
+already holds losing its page aborts the run. --cache DIR keeps every response there
 and reuses it, for developing the converter without refetching.
 """
 
@@ -872,6 +874,12 @@ def write_tree(vault: Path, files: dict[str, bytes]) -> tuple[int, int]:
     return written, removed
 
 
+def held_identifiers(vault: Path) -> set[str]:
+    """The document numbers the vault already has a record for."""
+    records = (p for folder in FOLDERS for p in (vault / folder).glob("*.md"))
+    return {str(read_frontmatter(p).get("identifier", "")) for p in records}
+
+
 def main(
     vault: Path = typer.Option(Path(), help="the vault's root"),
     cache: Path | None = typer.Option(None, help="keep and reuse responses here"),
@@ -889,6 +897,7 @@ def main(
     # The index's documents, then any live document they link to that it
     # doesn't list (supporting documents such as checklists); a link to a
     # retired one is a 404 and stays a URL.
+    held = held_identifiers(vault)
     pages: list[Page] = []
     seen = set(index)
     queue = sorted(index)
@@ -898,8 +907,14 @@ def main(
             f"{BASE}/ppl/document/{identifier}", f"html/{identifier}.html"
         )
         if found is None or b'id="info_block"' not in found[0]:
-            if identifier in index:
+            if identifier in index and identifier in held:
                 raise RuntimeError(f"{identifier}: listed, but has no page")
+            if identifier in index:
+                typer.echo(
+                    f"{identifier} ({index[identifier]}): listed, but has no page yet; "
+                    "skipped",
+                    err=True,
+                )
             continue
         try:
             page = parse_page(identifier, found[0].decode(errors="replace"))
