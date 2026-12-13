@@ -13,6 +13,10 @@
 # |                |  claude   |   skill loaded, on the right.
 # +----------------+-----------+
 #
+# A FILE which isn't there yet, or holds only comments, is given the code to load
+# the studio, the sample packs and a drum kit, and that is evaluated, so the first
+# pattern sounds at once.
+#
 # Extempore itself runs in a tab of its own, so that quitting the editor never
 # stops the sound. If one is already running, that one is used. Run in a Rex
 # terminal it opens a tab beside this one; run elsewhere, a new session.
@@ -38,6 +42,7 @@ set -euo pipefail
 EXTEMPORE_DIR="$HOME/projects/extemporelang/extempore" # for the display and the skill
 EXTEMPORE_ARGS=()                                      # e.g. (--device "Scarlett" --frames 512)
 CLAUDE_ARGS=(--dangerously-skip-permissions)
+SAMPLE_PACKS="$HOME/projects/extemporelang/extempore-sample-packs" # its open and private packs
 RECORDINGS="$HOME/Movies/xtm-jam"
 THEME=terminal
 
@@ -113,6 +118,22 @@ record() {
     echo "Saved $out"
 }
 
+# Does a file have any code in it, as well as comments and blank lines?
+has_code() {
+    grep -qvE '^[[:space:]]*(;|$)' "$1"
+}
+
+# What a new set starts with. Nothing in it makes a sound.
+starter() {
+    local pack home='~'
+    echo '(sys:load "libs/studio/studio.xtm")'
+    for pack in open private; do
+        [[ ! -d $SAMPLE_PACKS/$pack/instruments ]] ||
+            echo "(studio-pack \"${SAMPLE_PACKS/#$HOME/$home}/$pack\")"
+    done
+    printf '%s\n' '(studio:start)' '' '(bpm 120)' "(track 'drums 'kit808)" ''
+}
+
 # What each pane runs: pane WHAT FILE THEME, then extempore's own arguments. It
 # is this script again, so that none of it has to be quoted through Rex.
 pane() {
@@ -127,7 +148,7 @@ pane() {
         # --add-dir is what brings in the skill, which is the checkout's
         export EXTEMPORE_CLIENT=claude
         exec claude ${CLAUDE_ARGS[@]+"${CLAUDE_ARGS[@]}"} --add-dir "$EXTEMPORE_DIR" -- \
-            "/extempore-jam The set is $(basename "$file"), in this directory. It may be empty so far. Reply with one short line to say you're ready, then wait for me."
+            "/extempore-jam The set is $(basename "$file"), in this directory. Get ready as the skill says. Reply with one short line to say you're ready, then wait for me."
         ;;
     extempore) exec extempore --telemetry ${EXTEMPORE_ARGS[@]+"${EXTEMPORE_ARGS[@]}"} "$@" ;;
     *) die "no pane called $what" ;;
@@ -239,6 +260,11 @@ open_all() {
     dir="$(cd "$(dirname "$file")" && pwd -P)"
     file="$dir/$(basename "$file")"
     [[ -e $file ]] || printf ';; %s\n\n' "$(basename "$file")" >"$file"
+    local fresh=0
+    if ! has_code "$file"; then
+        fresh=1
+        starter >>"$file"
+    fi
 
     local in_session=() label
     label_pane() { "$rex" block rename "${in_session[@]}" "$1" "jam:$2" >/dev/null; }
@@ -262,8 +288,11 @@ open_all() {
 
     if extempore status >/dev/null 2>&1; then
         extempore send '(sys:telemetry-start)' >/dev/null
+        ((! fresh)) || extempore send --file "$file" >/dev/null || echo "The starter set had an error: evaluate it to see"
         echo "Using the extempore which is already running${1:+, without: $*}"
     else
+        # (a set which was there before is left for its performers to start)
+        ((! fresh)) || set -- "$file" "$@"
         made="$("$rex" window new "${in_session[@]}" extempore --focus=false --keep-open -c "$dir" --json \
             -- "$self" pane extempore "$file" terminal "$@")"
         label_pane "$(jq -er '.block_ids[0]' <<<"$made")" extempore
