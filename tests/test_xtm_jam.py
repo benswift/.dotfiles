@@ -371,6 +371,20 @@ def test_every_theme_is_whole(setup: Setup) -> None:
         assert "#\x07" not in painted, theme
 
 
+def test_claudes_model(setup: Setup) -> None:
+    assert setup.run("-m", "fable", "set.xtm", block="here").returncode == 0
+    command = runs(setup.made()[2])
+    assert command[-2:] == ["terminal", "fable"]
+    setup.run(*command)
+    assert option(setup.calls("claude")[-1], "--model") == "fable"
+    # without it, claude's own choice
+    assert setup.run("set.xtm", block="here").returncode == 0
+    command = runs(setup.made()[-2])
+    assert command[-1] == "terminal"
+    setup.run(*command)
+    assert "--model" not in setup.calls("claude")[-1]
+
+
 def test_an_unknown_theme_opens_nothing(setup: Setup) -> None:
     result = setup.run("-t", "nope", block="here")
     assert result.returncode == 1

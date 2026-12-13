@@ -2,7 +2,7 @@
 #
 # xtm-jam --- a full-screen live coding setup for extempore, in one Rex tab.
 #
-#   xtm-jam [-t THEME] [-r] [FILE] [-- ARGS]   open it, on FILE (scratch.xtm)
+#   xtm-jam [-t THEME] [-m MODEL] [-r] [FILE] [-- ARGS]   open it, on FILE (scratch.xtm)
 #   xtm-jam stop                               stop it all: the recording, the sound, the tabs
 #   xtm-jam record [OUT.mov]                   record the screen and the sound (macOS)
 #   xtm-jam themes                             list the themes
@@ -22,6 +22,7 @@
 # terminal it opens a tab beside this one; run elsewhere, a new session.
 #
 #   -t THEME  one of the theme_* functions below
+#   -m MODEL  Claude's model, as claude --model takes it: fable, opus, sonnet
 #   -r        record from the start, in a third tab
 #   ARGS      for extempore, after EXTEMPORE_ARGS below: --device Scarlett, say
 #
@@ -45,6 +46,7 @@ EXTEMPORE_ARGS=()                                      # e.g. (--device "Scarlet
 CLAUDE_ARGS=(--dangerously-skip-permissions)
 SAMPLE_PACKS="$HOME/projects/extemporelang/extempore-sample-packs" # its open and private packs
 THEME=terminal
+MODEL= # Claude's, or its usual one
 
 SIDE_WIDTH=42    # per cent of the tab, for the display and Claude
 CLAUDE_HEIGHT=50 # per cent of that side
@@ -134,8 +136,9 @@ starter() {
     printf '%s\n' '(studio:start)' '' '(bpm 120)' "(track 'drums 'kit808)" ''
 }
 
-# What each pane runs: pane WHAT FILE THEME, then extempore's own arguments. It
-# is this script again, so that none of it has to be quoted through Rex.
+# What each pane runs: pane WHAT FILE THEME, then extempore's own arguments or
+# Claude's model. It is this script again, so that none of it has to be quoted
+# through Rex.
 pane() {
     local what=$1 file=$2
     use_theme "$3"
@@ -147,7 +150,7 @@ pane() {
     claude)
         # --add-dir is what brings in the skill, which is the checkout's
         export EXTEMPORE_CLIENT=claude
-        exec claude ${CLAUDE_ARGS[@]+"${CLAUDE_ARGS[@]}"} --add-dir "$EXTEMPORE_DIR" -- \
+        exec claude ${CLAUDE_ARGS[@]+"${CLAUDE_ARGS[@]}"} ${1:+--model "$1"} --add-dir "$EXTEMPORE_DIR" -- \
             "/extempore-jam The set is $(basename "$file"), in this directory. Get ready as the skill says. Reply with one short line to say you're ready, then wait for me."
         ;;
     extempore) exec extempore --telemetry ${EXTEMPORE_ARGS[@]+"${EXTEMPORE_ARGS[@]}"} "$@" ;;
@@ -284,7 +287,7 @@ open_all() {
         --label jam:display --focus=false -c "$dir" --json -- "$self" pane display "$file" "$THEME" |
         jq -er '.block_ids[0]')"
     "$rex" split "${in_session[@]}" -b "$display" --split=below --ratio "$CLAUDE_HEIGHT" \
-        --label jam:claude --focus=false -c "$dir" --json -- "$self" pane claude "$file" "$THEME" >/dev/null
+        --label jam:claude --focus=false -c "$dir" --json -- "$self" pane claude "$file" "$THEME" ${MODEL:+"$MODEL"} >/dev/null
 
     if extempore status >/dev/null 2>&1; then
         extempore send '(sys:telemetry-start)' >/dev/null
@@ -340,9 +343,10 @@ extempore_args=("$@")
 set -- ${opts[@]+"${opts[@]}"}
 
 recording=0
-while getopts "t:rh" opt; do
+while getopts "t:m:rh" opt; do
     case $opt in
     t) THEME=$OPTARG ;;
+    m) MODEL=$OPTARG ;;
     r) recording=1 ;;
     h) usage ;;
     *) usage 2 >&2 ;;
