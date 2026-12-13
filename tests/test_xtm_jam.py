@@ -371,6 +371,17 @@ def test_every_theme_is_whole(setup: Setup) -> None:
         assert "#\x07" not in painted, theme
 
 
+def test_no_pane_is_dimmed_until_the_jam_stops(setup: Setup) -> None:
+    def opacity() -> list[str]:
+        return [c[-1] for c in setup.calls("rex") if "inactive_panes" in c[1]]
+
+    assert setup.run(block="here").returncode == 0
+    assert opacity() == ["value=100"] * 2
+    # even if its tabs were closed by hand
+    setup.run("stop", windows={"mine": ["shell"]})
+    assert opacity()[2:] == ["reset=true"] * 2
+
+
 def test_claudes_model(setup: Setup) -> None:
     assert setup.run("-m", "fable", "set.xtm", block="here").returncode == 0
     command = runs(setup.made()[2])

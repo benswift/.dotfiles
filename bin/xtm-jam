@@ -21,6 +21,9 @@
 # stops the sound. If one is already running, that one is used. Run in a Rex
 # terminal it opens a tab beside this one; run elsewhere, a new session.
 #
+# While a jam is open Rex doesn't dim the panes without the focus, in any tab: it
+# has the one setting for them all. `stop` puts it back to Rex's default.
+#
 #   -t THEME  one of the theme_* functions below
 #   -m MODEL  Claude's model, as claude --model takes it: fable, opus, sonnet
 #   -r        record from the start, in a third tab
@@ -164,6 +167,15 @@ find_rex() {
     [[ -x $rex ]] || die "no rex found"
 }
 
+# Set how opaque Rex draws the panes without the focus: value=100, or reset=true
+# for its default. Only if the app allows remote control.
+unfocused_panes() {
+    local of
+    for of in content surface; do
+        "$rex" "do" "client.setting.interface.inactive_panes.${of}_opacity" "$1" >/dev/null 2>&1 </dev/null || true
+    done
+}
+
 # A jam's panes, as lines of: name, session, window and block.
 jam_panes() {
     local session
@@ -209,6 +221,7 @@ save() {
 stop() {
     local panes name session window block kept="" closed="" ours=0 tries=25
     find_rex
+    unfocused_panes reset=true
     panes="$(jam_panes)"
     [[ -n $panes ]] || die "no jam is open"
 
@@ -282,6 +295,7 @@ open_all() {
         in_session=(-s "$(jq -er '.session_id' <<<"$made")")
     fi
     label_pane "$editor" editor
+    unfocused_panes value=100
 
     display="$("$rex" split "${in_session[@]}" -b "$editor" --split=right --ratio "$SIDE_WIDTH" \
         --label jam:display --focus=false -c "$dir" --json -- "$self" pane display "$file" "$THEME" |
