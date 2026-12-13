@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+#
+# daysy-browser --- drive a Chrome on daysy (the Mac Ben sits at) from this
+# host with agent-browser, for pages that need him: a sign-in, MFA, a CAPTCHA,
+# or a site he has already signed in to there.
+#
+# The Chrome is a separate instance with its own permanent profile
+# (~/.local/state/daysy-browser on daysy), so it keeps its logins and password
+# extension and never touches Ben's own browsing. It is started normally and
+# attached to, rather than launched by agent-browser, so sites see an ordinary
+# browser. --restore-last-session also keeps the logins that would otherwise
+# end when Chrome quits.
+#
+# Its DevTools port listens on daysy's loopback only and has no password:
+# whatever can reach it has every login in the profile. The ssh tunnel to it
+# therefore lives only while a session is attached (`sleep` covers the gap
+# before agent-browser connects).
+#
+# Each session has its own tab, so several agents can share the browser. Their
+# cookies are shared too.
+#
+# Usage: daysy-browser <session> <command> [args...]
+#   open <url>        go to a page, in a new tab if the session has none
+#   show              bring the session's tab to the front on daysy
+#   upload <sel> <file>...
+#                     copy local files to daysy, then attach them to the page
+#   close             close the session's tab and disconnect
+#   <anything else>   passed to agent-browser (snapshot -i, click @e1, ...)
+#
+# A file the page downloads lands in daysy's ~/Downloads: click the link, then
+# run daysy-fetch. agent-browser's own `download` doesn't work here.
+#
+# DAYSY_HOST overrides the ssh target.
+set -euo pipefail
+
+DAYSY="${DAYSY_HOST:-daysy}"
+PORT=9333
+
+if [[ $# -lt 2 || "$1" == -* ]]; then
+    sed -n '/^# Usage:/,/^# run daysy-fetch/p' "$0" | sed 's/^# \{0,1\}//'
+    [[ "${1:-}" == -h || "${1:-}" == --help ]]
+    exit
+fi
+session="$1"
+command="$2"
+shift 2
+
+on_daysy() { [[ "$(hostname -s)" == "$DAYSY" ]]; }
+
+# Run the script on stdin on daysy, in macOS's own bash 3.2.
+daysy_run() {
+    if on_daysy; then
+        /bin/bash -s "$@"
+    else
+        ssh -o ConnectTimeout=10 "$DAYSY" /bin/bash -s "$@"
+    fi
+}
+
+answering() { curl -sf --max-time 5 -o /dev/null "http://127.0.0.1:$PORT/json/version"; }
+
+start_chrome() {
+    daysy_run "$PORT" <<'REMOTE'
+up() { curl -sf --max-time 5 -o /dev/null "http://127.0.0.1:$1/json/version"; }
+up "$1" && exit
+open -gna "Google Chrome" --args \
+    --user-data-dir="$HOME/.local/state/daysy-browser" \
+    --remote-debugging-port="$1" --restore-last-session \
+    --no-first-run --no-default-browser-check \
+    --disable-renderer-backgrounding --disable-backgrounding-occluded-windows
+for _ in $(seq 60); do
+    up "$1" && exit
+    sleep 0.25
+done
+echo "Chrome did not start" >&2
+exit 1
+REMOTE
+}
+
+connect() {
+    answering && return
+    start_chrome || {
+        echo "daysy-browser: can't start the browser on $DAYSY (asleep or offline?)" >&2
+        exit 1
+    }
+    on_daysy && return
+    # Output goes nowhere because the tunnel outlives this script, and would
+    # hold open the pipe of a caller capturing it. Another session may win the
+    # race for the port, which is as good as our own tunnel.
+    ssh -f -o ExitOnForwardFailure=yes -L "127.0.0.1:$PORT:127.0.0.1:$PORT" \
+        "$DAYSY" sleep 10 >/dev/null 2>&1 || true
+    answering || {
+        echo "daysy-browser: no tunnel to $DAYSY on port $PORT" >&2
+        exit 1
+    }
+}
+
+# A namespace of its own, so a session here can't replace a local one of the
+# same name.
+ab() {
+    AGENT_BROWSER_NAMESPACE=daysy agent-browser \
+        --session "$session" --cdp "$PORT" --pin-tab "$@"
+}
+
+connect
+case "$command" in
+open)
+    # The session remembers its tab by id, which is stale once the tab or
+    # Chrome itself has been closed.
+    if out="$(ab open "$@" 2>&1)"; then
+        printf '%s\n' "$out"
+    elif [[ "$out" == *tab_gone* ]]; then
+        ab tab new "$@"
+    else
+        printf '%s\n' "$out" >&2
+        exit 1
+    fi
+    ;;
+show)
+    tab="$(ab tab list --json | jq -er '.data.tabs[] | select(.active) | .targetId')"
+    curl -sf -o /dev/null "http://127.0.0.1:$PORT/json/activate/$tab"
+    daysy_run <<'REMOTE'
+pid="$(pgrep -f "MacOS/Google Chrome --user-data-dir=$HOME/.local/state/daysy-browser" | head -1)"
+osascript -l JavaScript -e "ObjC.import('AppKit');
+    \$.NSRunningApplication.runningApplicationWithProcessIdentifier($pid).activateWithOptions(3)" >/dev/null
+REMOTE
+    ;;
+upload)
+    if on_daysy; then
+        ab upload "$@"
+        exit
+    fi
+    # agent-browser checks the path here and Chrome reads it there, so the
+    # copy needs the same path on both. Chrome reads it when the form is sent,
+    # so daysy's copy stays for macOS to clear out of /tmp.
+    selector="$1"
+    shift
+    staging="$(mktemp -d /tmp/daysy-browser.XXXXXX)"
+    trap 'rm -rf "$staging"' EXIT
+    cp -- "$@" "$staging/"
+    scp -q -r "$staging" "$DAYSY:/tmp/"
+    ab upload "$selector" "$staging"/*
+    ;;
+close)
+    ab tab close >/dev/null 2>&1 || true # already closed by hand
+    ab close
+    ;;
+*) ab "$command" "$@" ;;
+esac
