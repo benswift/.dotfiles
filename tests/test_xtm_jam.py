@@ -153,11 +153,20 @@ def runs(call: list[str]) -> list[str]:
     return command[1:]
 
 
+STARTER = """(sys:load "libs/studio/studio.xtm")
+(studio:start)
+
+(bpm 120)
+(track 'drums 'kit808)
+
+"""
+
+
 def test_lays_out_a_tab_beside_this_one(setup: Setup) -> None:
     result = setup.run(block="here")
     assert result.returncode == 0, result.stderr
     file = setup.home / "scratch.xtm"
-    assert file.read_text() == ";; scratch.xtm\n\n"
+    assert file.read_text() == ";; scratch.xtm\n\n" + STARTER
     editor, display, claude, extempore = setup.made()
     assert editor[:5] == ["window", "new", "-s", "here", "scratch"]
     assert runs(editor) == ["pane", "editor", str(file), "terminal"]
@@ -167,7 +176,8 @@ def test_lays_out_a_tab_beside_this_one(setup: Setup) -> None:
     assert (option(claude, "-b"), claude[-3]) == ("b2", "claude")
     assert "--split=below" in claude
     assert extempore[:2] == ["window", "new"]
-    assert runs(extempore)[1] == "extempore"
+    # the new set is evaluated as extempore starts
+    assert runs(extempore)[1:] == ["extempore", str(file), "terminal", str(file)]
     # the editor keeps the keyboard
     assert "--focus=false" not in editor
     for call in (display, claude, extempore):
@@ -187,11 +197,35 @@ def test_a_file_which_exists_is_left_alone(setup: Setup) -> None:
     (setup.home / "set.xtm").write_text("(d1 silence)\n")
     assert setup.run("set.xtm", block="here").returncode == 0
     assert (setup.home / "set.xtm").read_text() == "(d1 silence)\n"
+    # and isn't evaluated, which would start the music
+    assert runs(setup.made()[-1])[-1] == "terminal"
+
+
+def test_a_file_of_comments_keeps_them(setup: Setup) -> None:
+    (setup.home / "set.xtm").write_text(";; in D minor\n\n")
+    assert setup.run("set.xtm", block="here").returncode == 0
+    assert (setup.home / "set.xtm").read_text() == ";; in D minor\n\n" + STARTER
+
+
+def test_a_new_set_has_the_sample_packs_which_are_there(setup: Setup) -> None:
+    packs = "projects/extemporelang/extempore-sample-packs"
+    (setup.home / packs / "open/instruments").mkdir(parents=True)
+    assert setup.run(block="here").returncode == 0
+    text = (setup.home / "scratch.xtm").read_text()
+    assert f'(studio-pack "~/{packs}/open")\n(studio:start)' in text
+    assert "private" not in text
 
 
 def test_an_extempore_which_is_running_is_used(setup: Setup) -> None:
     assert setup.run(block="here", running=True).returncode == 0
     assert len(setup.made()) == 3
+    new = str(setup.home / "scratch.xtm")
+    assert setup.calls("extempore")[-2:] == [
+        ["send", "(sys:telemetry-start)"],
+        ["send", "--file", new],
+    ]
+    # a set which was there already is left for its performers to start
+    assert setup.run(block="here", running=True).returncode == 0
     assert setup.calls("extempore")[-1] == ["send", "(sys:telemetry-start)"]
 
 
@@ -268,6 +302,7 @@ def test_stop_with_no_jam(setup: Setup) -> None:
 
 
 def test_extempore_takes_what_follows_the_dashes(setup: Setup) -> None:
+    setup.set.write_text("(d1 silence)\n")
     result = setup.run("set.xtm", "--", "--device", "Scarlett", block="here")
     assert result.returncode == 0, result.stderr
     assert runs(setup.made()[-1])[-3:] == ["terminal", "--device", "Scarlett"]
