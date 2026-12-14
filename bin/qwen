@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+#
+# qwen --- opencode on a local Qwen4, with no network needed. Starts the Splash
+# server, waits for the model to load, opens opencode in the current directory,
+# and stops the server when opencode exits.
+#
+# A server that is already running is used as it is and left running. So when
+# two terminals run qwen, the first one to start holds the server: quit it last.
+#
+# macOS only. To install: `brew install incoai/tap/splash`, then once, online,
+# the `splash serve` command below without --offline, to download the model
+# (36 GB). --strict-thinking stops Qwen4 ending its turn mid-thought. Keep to
+# the GGUF build: the MLX 4-bit one loops in its reasoning.
+#
+# Usage: qwen [opencode arguments...]
+#   qwen                      open opencode here
+#   qwen run "fix the test"   run one task and exit
+set -euo pipefail
+
+case "${1:-}" in
+-h | --help)
+    sed -n '/^# Usage:/,/^#   qwen run/p' "$0" | sed 's/^# \{0,1\}//'
+    exit 0
+    ;;
+esac
+
+URL=http://127.0.0.1:8000
+LOG="${TMPDIR:-/tmp}"
+LOG="${LOG%/}/qwen-serve.log"
+
+ready() { curl -sf --noproxy '*' -o /dev/null "$URL/ready"; }
+
+for tool in splash opencode; do
+    command -v "$tool" >/dev/null || {
+        echo "qwen: $tool isn't installed (see the header of $0)" >&2
+        exit 1
+    }
+done
+
+if ! ready; then
+    splash serve --offline --strict-thinking --thinking-token-budget 16384 \
+        --model unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M >"$LOG" 2>&1 &
+    server=$!
+    trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true' EXIT
+    echo "qwen: loading the model (log: $LOG)" >&2
+    until ready; do
+        kill -0 "$server" 2>/dev/null || {
+            echo "qwen: the server stopped before it was ready:" >&2
+            tail -n 20 "$LOG" >&2
+            exit 1
+        }
+        sleep 1
+    done
+fi
+
+splash opencode "$@"
