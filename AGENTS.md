@@ -53,10 +53,10 @@ plist in `launchd/`. **List it in the manifest's `jobs` for each host that runs
 it**: one enabled on a host that doesn't list it is a doctor failure.
 
 Paths with no symlink targets, so absent from the manifest: `bin/` (on `PATH`
-via `zshenv`), `launchd/` (installed by `dotfiles jobs`), `lib/` (bash helpers),
-`tests/` (uv single-file tests, run directly: `./tests/test_mitos.py`),
-`backlog/` (Backlog.md tasks), `oxfmtrc.json` (shared markdown/TOML format
-config).
+via `zshenv`), `launchd/` (installed by `dotfiles jobs`), `lib/` (bash helpers,
+and the Python the vault mirrors share), `tests/` (uv single-file tests, run
+directly: `./tests/test_mitos.py`), `backlog/` (Backlog.md tasks),
+`oxfmtrc.json` (shared markdown/TOML format config).
 
 Editor and multiplexer config: `mitos/`, `ghostty/`, `rex/` (weddle runs the Rex
 server from `systemd/user/rex.service` with the binary from `bin/rex-install`;
@@ -94,6 +94,9 @@ and `*_wiz` suites stay local (see the workflow).
 - **Adding a `bin/` tool means adding it to `extend-include` in `ruff.toml`** (a
   glob can't work --- it would drag the bash and swift scripts through the
   Python parser). `tests/test_uv_scripts.py` fails until it's listed and locked.
+- The vault mirrors (`bin/*-sync`, and the overlay's `anu-hdr-handbook-sync`)
+  share `lib/vault-mirror`, which each names as an editable path source in its
+  metadata. Put there only what every mirror does the same way.
 - Tests see only the environment variables `tests/conftest.py` keeps, so no
   secret reaches a traceback. A test that needs another adds its name to `KEPT`
   there, never a secret's.

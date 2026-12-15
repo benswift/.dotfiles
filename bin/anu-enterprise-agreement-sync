@@ -1,7 +1,10 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["beautifulsoup4", "httpx", "lxml", "pyyaml", "typer"]
+# dependencies = ["beautifulsoup4", "lxml", "typer", "vault-mirror"]
+#
+# [tool.uv.sources]
+# vault-mirror = { path = "../lib/vault-mirror", editable = true }
 # ///
 """Mirror the ANU Enterprise Agreement into the anu-policy vault's enterprise-agreement/.
 
@@ -31,16 +34,13 @@ keeps every response there and reuses it.
 """
 
 import re
-import shutil
 import subprocess
-import time
 from dataclasses import dataclass
 from pathlib import Path
 
-import httpx
 import typer
-import yaml
 from bs4 import BeautifulSoup, Tag
+from vault_mirror import Fetcher, clean, record_text, require, roman, write_tree
 
 SITE = "https://services.anu.edu.au"
 INDEX_URL = f"{SITE}/human-resources/enterprise-agreement"
@@ -65,10 +65,6 @@ class Page:
     identifier: str  # "64" or "Schedule 1"
     title: str
     url: str
-
-
-def clean(text: str) -> str:
-    return re.sub(r"\s+", " ", text.replace("\xa0", " ")).strip()
 
 
 def parse_index(html: str) -> list[Page]:
@@ -176,15 +172,6 @@ def html_markdown(field: Tag) -> str:
     return tidy(result.stdout)
 
 
-def roman(n: int) -> str:
-    out = ""
-    for value, numeral in [(10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")]:
-        while n >= value:
-            out += numeral
-            n -= value
-    return out
-
-
 def mark_lists(soup: BeautifulSoup) -> None:
     """Write lettered and roman lists' markers as text, "(a)" and "(ii)".
 
@@ -275,20 +262,8 @@ def tidy(markdown: str) -> str:
 # Records ---------------------------------------------------------------------
 
 
-class Dumper(yaml.SafeDumper):
-    """Quotes digit strings, which YAML 1.2 reads as numbers."""
-
-
-def represent_str(dumper: yaml.SafeDumper, value: str) -> yaml.ScalarNode:
-    style = "'" if value.isdigit() else None
-    return dumper.represent_scalar("tag:yaml.org,2002:str", value, style=style)
-
-
-Dumper.add_representer(str, represent_str)
-
-
 def render(page: Page, agreement: str, body: str) -> str:
-    fm = yaml.dump(
+    return record_text(
         {
             "title": page.title,
             "identifier": page.identifier,
@@ -296,59 +271,8 @@ def render(page: Page, agreement: str, body: str) -> str:
             "is_part_of": agreement,
             "source": page.url,
         },
-        Dumper=Dumper,
-        sort_keys=False,
-        allow_unicode=True,
-        width=10**6,
+        body,
     )
-    return f"---\n{fm}---\n\n{body}"
-
-
-def write_tree(vault: Path, files: dict[str, bytes]) -> tuple[int, int]:
-    """Make enterprise-agreement/ hold exactly `files`; returns (written, removed)."""
-    written = removed = 0
-    for rel, data in files.items():
-        target = vault / rel
-        if target.exists() and target.read_bytes() == data:
-            continue
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
-        written += 1
-    base = vault / FOLDER
-    if base.exists():
-        for existing in sorted(base.rglob("*"), reverse=True):
-            rel = existing.relative_to(vault).as_posix()
-            if existing.is_file() and rel not in files:
-                existing.unlink()
-                removed += 1
-    return written, removed
-
-
-# Fetching --------------------------------------------------------------------
-
-
-class Fetcher:
-    def __init__(self, cache: Path | None, delay: float) -> None:
-        self.cache = cache
-        self.delay = delay
-        self.client = httpx.Client(
-            headers={"User-Agent": "anu-enterprise-agreement-sync"},
-            follow_redirects=True,
-            timeout=120,
-            transport=httpx.HTTPTransport(retries=3),
-        )
-
-    def get(self, url: str, key: str) -> str:
-        cached = self.cache / key if self.cache else None
-        if cached and cached.exists():
-            return cached.read_text(encoding="utf-8")
-        time.sleep(self.delay)
-        response = self.client.get(url)
-        response.raise_for_status()
-        if cached:
-            cached.parent.mkdir(parents=True, exist_ok=True)
-            cached.write_bytes(response.content)
-        return response.content.decode("utf-8", errors="replace")
 
 
 def main(
@@ -357,13 +281,16 @@ def main(
     delay: float = typer.Option(1.0, help="seconds between requests"),
     min_clauses: int = typer.Option(60, help="abort if the index lists fewer pages"),
 ) -> None:
-    if not shutil.which("pandoc"):
-        raise SystemExit("pandoc is not on the PATH")
-    fetch = Fetcher(cache, delay)
-    pages = parse_index(fetch.get(INDEX_URL, "index.html"))
+    require("pandoc")
+    fetch = Fetcher("anu-enterprise-agreement-sync", cache, delay)
+
+    def page(url: str, key: str) -> str:
+        return fetch.get(url, key).decode(errors="replace")
+
+    pages = parse_index(page(INDEX_URL, "index.html"))
     if len(pages) < min_clauses:
         raise SystemExit(f"the index lists only {len(pages)} pages; not syncing")
-    html = {p.slug: fetch.get(p.url, f"pages/{p.slug}.html") for p in pages}
+    html = {p.slug: page(p.url, f"pages/{p.slug}.html") for p in pages}
     first = next((p for p in pages if p.kind == "clause" and p.identifier == "1"), None)
     if first is None:
         raise SystemExit("the index lists no clause 1; not syncing")
@@ -381,7 +308,7 @@ def main(
         except (ValueError, subprocess.CalledProcessError) as e:
             raise SystemExit(f"{p.url}: {e}") from e
         files[f"{FOLDER}/{p.slug}.md"] = render(p, agreement, body).encode()
-    written, removed = write_tree(vault, files)
+    written, removed = write_tree(vault, files, [FOLDER])
     typer.echo(f"{len(pages)} pages: {written} files written, {removed} removed")
 
 

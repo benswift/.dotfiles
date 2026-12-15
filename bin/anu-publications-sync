@@ -1,7 +1,10 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["beautifulsoup4", "httpx", "lxml", "pyyaml", "typer"]
+# dependencies = ["beautifulsoup4", "httpx", "lxml", "typer", "vault-mirror"]
+#
+# [tool.uv.sources]
+# vault-mirror = { path = "../lib/vault-mirror", editable = true }
 # ///
 """Mirror the binding ANU documents published only as PDFs into publications/.
 
@@ -37,20 +40,26 @@ response there and reuses it.
 
 import hashlib
 import re
-import shutil
 import subprocess
 import time
-import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urljoin, urlparse
+from urllib.parse import unquote, urljoin, urlparse
 
 import httpx
 import typer
-import yaml
+import vault_mirror
 from bs4 import BeautifulSoup, Tag
+from vault_mirror import (
+    clean,
+    record_text,
+    require,
+    slugify,
+    unwrap_safelink,
+    write_tree,
+)
 
 FOLDER = "publications"
 GOVERNANCE = "https://www.anu.edu.au/about/governance"
@@ -83,24 +92,6 @@ class Source:
     page: str
     minimum: int  # documents the page must yield, or the sync aborts
     pick: Callable[[str, list[Link], BeautifulSoup], list[Doc]]
-
-
-def clean(text: str) -> str:
-    return re.sub(r"\s+", " ", text.replace("\xa0", " ")).strip()
-
-
-def slugify(title: str) -> str:
-    text = unicodedata.normalize("NFKD", title.replace("&", " and "))
-    text = text.encode("ascii", "ignore").decode().lower()
-    return re.sub(r"[^a-z0-9]+", "-", text).strip("-")
-
-
-def unwrap_safelink(href: str) -> str:
-    if "safelinks.protection.outlook.com" in href:
-        target = parse_qs(urlparse(href).query).get("url")
-        if target:
-            return unquote(target[0])
-    return href
 
 
 def pdf_links(page: str, html: str) -> tuple[list[Link], BeautifulSoup]:
@@ -227,18 +218,6 @@ def convert(data: bytes, kind: str) -> str:
 # Records ---------------------------------------------------------------------
 
 
-class Dumper(yaml.SafeDumper):
-    """Quotes digit strings, which YAML 1.2 reads as numbers."""
-
-
-def represent_str(dumper: yaml.SafeDumper, value: str) -> yaml.ScalarNode:
-    style = "'" if value.isdigit() else None
-    return dumper.represent_scalar("tag:yaml.org,2002:str", value, style=style)
-
-
-Dumper.add_representer(str, represent_str)
-
-
 def render(doc: Doc, modified: str, body: str) -> str:
     fm: dict[str, object] = {"title": doc.title, "kind": doc.kind}
     fm["source"] = doc.source
@@ -248,47 +227,14 @@ def render(doc: Doc, modified: str, body: str) -> str:
     if modified:
         fm["date_modified"] = modified
     fm["encoding_format"] = "pdf"
-    text = yaml.dump(
-        fm, Dumper=Dumper, sort_keys=False, allow_unicode=True, width=10**6
-    )
-    return f"---\n{text}---\n\n{body}"
-
-
-def write_tree(vault: Path, files: dict[str, bytes]) -> tuple[int, int]:
-    """Make publications/ hold exactly `files`; returns (written, removed)."""
-    written = removed = 0
-    for rel, data in files.items():
-        target = vault / rel
-        if target.exists() and target.read_bytes() == data:
-            continue
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
-        written += 1
-    base = vault / FOLDER
-    if base.exists():
-        for existing in sorted(base.rglob("*"), reverse=True):
-            rel = existing.relative_to(vault).as_posix()
-            if existing.is_file() and rel not in files:
-                existing.unlink()
-                removed += 1
-    return written, removed
+    return record_text(fm, body)
 
 
 # Fetching --------------------------------------------------------------------
 
 
-class Fetcher:
-    def __init__(self, cache: Path | None, delay: float) -> None:
-        self.cache = cache
-        self.delay = delay
-        self.client = httpx.Client(
-            headers={"User-Agent": "anu-publications-sync"},
-            follow_redirects=True,
-            timeout=120,
-            transport=httpx.HTTPTransport(retries=3),
-        )
-
-    def get(self, url: str, suffix: str) -> tuple[bytes, str]:
+class Fetcher(vault_mirror.Fetcher):
+    def dated(self, url: str, suffix: str) -> tuple[bytes, str]:
         """The body and its Last-Modified date (YYYY-MM-DD, or "")."""
         key = hashlib.sha1(url.encode()).hexdigest()[:16] + suffix
         cached = self.cache / key if self.cache else None
@@ -325,13 +271,11 @@ def main(
     cache: Path | None = typer.Option(None, help="keep and reuse responses here"),
     delay: float = typer.Option(1.0, help="seconds between requests"),
 ) -> None:
-    for tool in ["pdftotext"]:
-        if not shutil.which(tool):
-            raise SystemExit(f"{tool} is not on the PATH")
-    fetch = Fetcher(cache, delay)
+    require("pdftotext")
+    fetch = Fetcher("anu-publications-sync", cache, delay)
     docs: list[Doc] = []
     for source in SOURCES:
-        html = fetch.get(source.page, ".html")[0].decode(errors="replace")
+        html = fetch.dated(source.page, ".html")[0].decode(errors="replace")
         links, soup = pdf_links(source.page, html)
         picked = source.pick(source.page, links, soup)
         if len(picked) < source.minimum:
@@ -348,16 +292,16 @@ def main(
         doc.path = f"{FOLDER}/{slugify(doc.title)}.md"
     files: dict[str, bytes] = {}
     for doc in docs:
-        data, modified = fetch.get(doc.source, ".pdf")
+        data, modified = fetch.dated(doc.source, ".pdf")
         try:
             body = convert(data, doc.kind)
         except Exception as e:
             raise RuntimeError(f"{doc.title}: {e}") from e
         files[doc.path] = render(doc, modified, body).encode()
-    written, removed = write_tree(vault, files)
+    written, removed = write_tree(vault, files, [FOLDER])
     typer.echo(f"{len(docs)} documents: {written} files written, {removed} removed")
     try:
-        index = fetch.get(HANDBOOK_INDEX, ".html")[0].decode(errors="replace")
+        index = fetch.dated(HANDBOOK_INDEX, ".html")[0].decode(errors="replace")
     except httpx.HTTPError:
         return
     for page in other_handbooks(index):

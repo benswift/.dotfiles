@@ -1,7 +1,10 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["beautifulsoup4", "httpx", "lxml", "pyyaml", "typer"]
+# dependencies = ["beautifulsoup4", "lxml", "typer", "vault-mirror"]
+#
+# [tool.uv.sources]
+# vault-mirror = { path = "../lib/vault-mirror", editable = true }
 # ///
 """Mirror the legislation ANU lists into the anu-policy vault's legislation/.
 
@@ -30,11 +33,8 @@ fetch fails. --cache DIR keeps every response there and reuses it.
 import hashlib
 import json
 import re
-import shutil
 import subprocess
 import tempfile
-import time
-import unicodedata
 import warnings
 import zipfile
 from dataclasses import dataclass
@@ -42,10 +42,10 @@ from io import BytesIO
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
-import httpx
 import typer
-import yaml
+import vault_mirror
 from bs4 import BeautifulSoup, Tag, XMLParsedAsHTMLWarning
+from vault_mirror import clean, record_text, require, slugify, unique, write_tree
 
 # The Register's EPUB pages are XHTML; lxml's HTML parser reads them fine.
 warnings.filterwarnings("ignore", category=XMLParsedAsHTMLWarning)
@@ -107,16 +107,6 @@ class Title:
     unincorporated: bool = False
     epub_url: str = ""
     path: str = ""
-
-
-def clean(text: str) -> str:
-    return re.sub(r"\s+", " ", text).strip()
-
-
-def slugify(title: str) -> str:
-    text = unicodedata.normalize("NFKD", title.replace("&", " and "))
-    text = text.encode("ascii", "ignore").decode().lower()
-    return re.sub(r"[^a-z0-9]+", "-", text).strip("-")
 
 
 def kind_of(name: str) -> str:
@@ -242,18 +232,6 @@ def tidy(markdown: str) -> str:
 # Records ---------------------------------------------------------------------
 
 
-class Dumper(yaml.SafeDumper):
-    """Quotes digit strings, which YAML 1.2 reads as numbers."""
-
-
-def represent_str(dumper: yaml.SafeDumper, value: str) -> yaml.ScalarNode:
-    style = "'" if value.isdigit() else None
-    return dumper.represent_scalar("tag:yaml.org,2002:str", value, style=style)
-
-
-Dumper.add_representer(str, represent_str)
-
-
 def frontmatter(t: Title) -> dict[str, object]:
     fm: dict[str, object] = {
         "title": t.register_name,
@@ -273,17 +251,6 @@ def frontmatter(t: Title) -> dict[str, object]:
     return fm
 
 
-def render(t: Title, body: str) -> str:
-    fm = yaml.dump(
-        frontmatter(t),
-        Dumper=Dumper,
-        sort_keys=False,
-        allow_unicode=True,
-        width=10**6,
-    )
-    return f"---\n{fm}---\n\n{body}"
-
-
 def assign_paths(titles: list[Title]) -> None:
     by_name: dict[str, list[Title]] = {}
     for t in titles:
@@ -293,52 +260,10 @@ def assign_paths(titles: list[Title]) -> None:
             t.path = name + (f"-{t.identifier.lower()}" if len(group) > 1 else "")
 
 
-def write_tree(vault: Path, files: dict[str, bytes]) -> tuple[int, int]:
-    """Make legislation/ hold exactly `files`; returns (written, removed)."""
-    written = removed = 0
-    for rel, data in files.items():
-        target = vault / rel
-        if target.exists() and target.read_bytes() == data:
-            continue
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
-        written += 1
-    base = vault / FOLDER
-    if base.exists():
-        for existing in sorted(base.rglob("*"), reverse=True):
-            rel = existing.relative_to(vault).as_posix()
-            if existing.is_file() and rel not in files:
-                existing.unlink()
-                removed += 1
-    return written, removed
-
-
 # Fetching --------------------------------------------------------------------
 
 
-class Fetcher:
-    def __init__(self, cache: Path | None, delay: float) -> None:
-        self.cache = cache
-        self.delay = delay
-        self.client = httpx.Client(
-            headers={"User-Agent": "anu-legislation-sync"},
-            follow_redirects=True,
-            timeout=120,
-            transport=httpx.HTTPTransport(retries=3),
-        )
-
-    def get(self, url: str, key: str) -> bytes:
-        cached = self.cache / key if self.cache else None
-        if cached and cached.exists():
-            return cached.read_bytes()
-        time.sleep(self.delay)
-        response = self.client.get(url)
-        response.raise_for_status()
-        if cached:
-            cached.parent.mkdir(parents=True, exist_ok=True)
-            cached.write_bytes(response.content)
-        return response.content
-
+class Fetcher(vault_mirror.Fetcher):
     def json(self, url: str, key: str) -> dict[str, object]:
         return json.loads(self.get(url, key))
 
@@ -379,10 +304,6 @@ def resolve(fetch: Fetcher, t: Title) -> None:
     )
 
 
-def unique(items: list[str]) -> list[str]:
-    return list(dict.fromkeys(items))
-
-
 def main(
     vault: Path = typer.Option(Path(), help="the vault's root"),
     cache: Path | None = typer.Option(None, help="keep and reuse responses here"),
@@ -390,9 +311,8 @@ def main(
     min_titles: int = typer.Option(30, help="abort if the index lists fewer"),
     cited: list[str] = typer.Option(CITED, help="Register names to add to the index"),
 ) -> None:
-    if not shutil.which("pandoc"):
-        raise SystemExit("pandoc is not on the PATH")
-    fetch = Fetcher(cache, delay)
+    require("pandoc")
+    fetch = Fetcher("anu-legislation-sync", cache, delay)
     titles = parse_index(fetch.get(INDEX_URL, "index.html").decode(errors="replace"))
     if len(titles) < min_titles:
         raise SystemExit(f"the index lists only {len(titles)} titles; not syncing")
@@ -408,8 +328,8 @@ def main(
             body = epub_markdown(data)
         except Exception as e:
             raise RuntimeError(f"{t.name}: {e}") from e
-        files[f"{t.path}.md"] = render(t, body).encode()
-    written, removed = write_tree(vault, files)
+        files[f"{t.path}.md"] = record_text(frontmatter(t), body).encode()
+    written, removed = write_tree(vault, files, [FOLDER])
     typer.echo(f"{len(titles)} titles: {written} files written, {removed} removed")
 
 

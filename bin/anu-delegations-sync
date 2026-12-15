@@ -1,7 +1,10 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["beautifulsoup4", "httpx", "lxml", "pdfplumber", "pyyaml", "typer"]
+# dependencies = ["beautifulsoup4", "lxml", "pdfplumber", "pyyaml", "typer", "vault-mirror"]
+#
+# [tool.uv.sources]
+# vault-mirror = { path = "../lib/vault-mirror", editable = true }
 # ///
 """Mirror ANU's delegations register into the anu-policy vault's delegations/.
 
@@ -70,12 +73,13 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
-import httpx
 import pdfplumber
 import typer
+import vault_mirror
 import yaml
 from bs4 import BeautifulSoup, Tag
 from pdfplumber.page import Page
+from vault_mirror import norm_title, record_text, write_tree
 
 PAGE_URL = (
     "https://www.anu.edu.au/about/governance/frameworks-disclosures/"
@@ -178,29 +182,7 @@ class Delegation:
 # Fetching --------------------------------------------------------------------
 
 
-class Fetcher:
-    def __init__(self, cache: Path | None, delay: float) -> None:
-        self.cache = cache
-        self.delay = delay
-        self.client = httpx.Client(
-            headers={"User-Agent": "anu-delegations-sync"},
-            follow_redirects=True,
-            timeout=120,
-            transport=httpx.HTTPTransport(retries=3),
-        )
-
-    def get(self, url: str, key: str) -> bytes:
-        cached = self.cache / key if self.cache else None
-        if cached and cached.exists():
-            return cached.read_bytes()
-        time.sleep(self.delay)
-        response = self.client.get(url)
-        response.raise_for_status()
-        if cached:
-            cached.parent.mkdir(parents=True, exist_ok=True)
-            cached.write_bytes(response.content)
-        return response.content
-
+class Fetcher(vault_mirror.Fetcher):
     def title(self, ident: str) -> str | None:
         """A Register title ID's name, or None where the Register doesn't know
         the ID (a 404, or the 400 it gives an ID that names nothing)."""
@@ -645,29 +627,6 @@ def parse_register(data: bytes) -> list[Delegation]:
 # Records ---------------------------------------------------------------------
 
 
-class Dumper(yaml.SafeDumper):
-    """Quotes digit strings, which YAML 1.2 reads as numbers."""
-
-
-def represent_str(dumper: yaml.SafeDumper, value: str) -> yaml.ScalarNode:
-    style = "'" if value.isdigit() else None
-    return dumper.represent_scalar("tag:yaml.org,2002:str", value, style=style)
-
-
-Dumper.add_representer(str, represent_str)
-
-
-def norm_title(title: str) -> str:
-    """A title, ignoring what policy-library-sync's norm_title ignores: case,
-    punctuation, "(Cth)", a leading "The" and the "Australian National
-    University (...)" around a statute's name."""
-    text = title.lower().replace("&", " and ").replace("’", "'")
-    text = re.sub(r"\(cth\)", "", text)
-    text = re.sub(r"^\s*the\s+", "", text)
-    text = re.sub(r"^australian national university \(([^)]*)\)", r"\1", text)
-    return " ".join(re.sub(r"[^a-z0-9]+", " ", text).split())
-
-
 @dataclass
 class Legislation:
     """The legislation/ records as they stand, by Register ID and by name."""
@@ -811,44 +770,13 @@ def body(d: Delegation) -> str:
     return "\n\n".join(parts) + "\n"
 
 
-def render(d: Delegation, source: str, records: dict[str, str]) -> str:
-    fm = yaml.dump(
-        frontmatter(d, source, records),
-        Dumper=Dumper,
-        sort_keys=False,
-        allow_unicode=True,
-        width=10**6,
-    )
-    return f"---\n{fm}---\n\n{body(d)}"
-
-
-def write_tree(vault: Path, files: dict[str, bytes]) -> tuple[int, int]:
-    """Make delegations/ hold exactly `files`; returns (written, removed)."""
-    written = removed = 0
-    for rel, data in files.items():
-        target = vault / rel
-        if target.exists() and target.read_bytes() == data:
-            continue
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
-        written += 1
-    base = vault / FOLDER
-    if base.exists():
-        for existing in sorted(base.rglob("*"), reverse=True):
-            rel = existing.relative_to(vault).as_posix()
-            if existing.is_file() and rel not in files:
-                existing.unlink()
-                removed += 1
-    return written, removed
-
-
 def main(
     vault: Path = typer.Option(Path(), help="the vault's root"),
     cache: Path | None = typer.Option(None, help="keep and reuse responses here"),
     delay: float = typer.Option(1.0, help="seconds between requests"),
     min_delegations: int = typer.Option(250, help="abort if the register holds fewer"),
 ) -> None:
-    fetch = Fetcher(cache, delay)
+    fetch = Fetcher("anu-delegations-sync", cache, delay)
     page = fetch.get(PAGE_URL, "page.html").decode(errors="replace")
     try:
         url = register_link(page)
@@ -861,9 +789,12 @@ def main(
         )
     records = cited_records(fetch, found, Legislation.load(vault))
     files = {
-        f"{FOLDER}/{d.identifier}.md": render(d, url, records).encode() for d in found
+        f"{FOLDER}/{d.identifier}.md": record_text(
+            frontmatter(d, url, records), body(d)
+        ).encode()
+        for d in found
     }
-    written, removed = write_tree(vault, files)
+    written, removed = write_tree(vault, files, [FOLDER])
     typer.echo(f"{len(found)} delegations: {written} files written, {removed} removed")
 
 

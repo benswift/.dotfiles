@@ -1,7 +1,10 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["beautifulsoup4", "httpx", "lxml", "pyyaml", "typer"]
+# dependencies = ["beautifulsoup4", "lxml", "pyyaml", "typer", "vault-mirror"]
+#
+# [tool.uv.sources]
+# vault-mirror = { path = "../lib/vault-mirror", editable = true }
 # ///
 """Mirror the ANU Policy Library (policies.anu.edu.au/ppl) into a wiz vault.
 
@@ -52,21 +55,31 @@ and reuses it, for developing the converter without refetching.
 """
 
 import re
-import shutil
 import subprocess
 import tempfile
 import time
-import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import unquote
 
-import httpx
 import typer
+import vault_mirror
 import yaml
 from bs4 import BeautifulSoup, Tag
+from vault_mirror import (
+    clean,
+    norm_title,
+    record_text,
+    require,
+    roman,
+    slugify,
+    unique,
+    unwrap_safelink,
+    wiki_links,
+    write_tree,
+)
 
 BASE = "https://policies.anu.edu.au"
 INDEX_URL = f"{BASE}/ppl/title/index.htm"
@@ -129,23 +142,6 @@ class Page:
     path: str = ""
 
 
-def clean(text: str) -> str:
-    return re.sub(r"\s+", " ", text).strip()
-
-
-def unique(items: Iterable[str]) -> list[str]:
-    return list(dict.fromkeys(i for i in items if i))
-
-
-def slugify(title: str) -> str:
-    text = unicodedata.normalize("NFKD", title.replace("&", " and "))
-    text = text.encode("ascii", "ignore").decode().lower()
-    slug = re.sub(r"[^a-z0-9]+", "-", text).strip("-")
-    if len(slug) > 80:
-        slug = slug[:80].rsplit("-", 1)[0]
-    return slug
-
-
 def iso_date(text: str) -> str | None:
     text = clean(text)
     if not text:
@@ -153,24 +149,7 @@ def iso_date(text: str) -> str | None:
     return datetime.strptime(text, "%d %b %Y").date().isoformat()
 
 
-def unwrap_safelink(href: str) -> str:
-    url = urlparse(href)
-    if url.netloc.endswith("safelinks.protection.outlook.com"):
-        return unquote(parse_qs(url.query)["url"][0])
-    return href
-
-
 # The other mirrors ------------------------------------------------------------
-
-
-def norm_title(title: str) -> str:
-    """A cited title, ignoring case, punctuation, "(Cth)", a leading "The" and
-    the "Australian National University (...)" around a statute's name."""
-    text = title.lower().replace("&", " and ").replace("’", "'")
-    text = re.sub(r"\(cth\)", "", text)
-    text = re.sub(r"^\s*the\s+", "", text)
-    text = re.sub(r"^australian national university \(([^)]*)\)", r"\1", text)
-    return " ".join(re.sub(r"[^a-z0-9]+", " ", text).split())
 
 
 def url_key(url: str) -> str:
@@ -446,39 +425,6 @@ def resolve(
     return href
 
 
-def wiki_links(markdown: str) -> str:
-    """Turn `[text](wiz:path)`, `<wiz:path>` and HTML links into wiki links.
-
-    A link in a pipe-table row loses its alias, whose `|` would split the cell.
-    """
-
-    def link(path: str, text: str, in_table: bool) -> str:
-        text = clean(text.replace("\\", "").replace("|", "/").replace("]", ")"))
-        if not text or in_table or re.match(r"https?://", text):
-            return f"[[{path}]]"
-        return f"[[{path}|{text}]]"
-
-    def line_links(line: str) -> str:
-        in_table = line.lstrip().startswith("|")
-        line = re.sub(
-            r"\[((?:[^\[\]]|\[[^\]]*\])*)\]\(wiz:([^)\s]+)\)",
-            lambda m: link(m.group(2), m.group(1), in_table),
-            line,
-        )
-        line = re.sub(
-            r'<a href="wiz:([^"]+)">(.*?)</a>',
-            lambda m: link(
-                m.group(1), re.sub(r"<[^>]+>", "", m.group(2)), in_table=False
-            ),
-            line,
-        )
-        return re.sub(
-            r"<wiz:([^>\s]+)>", lambda m: link(m.group(1), "", in_table), line
-        )
-
-    return "\n".join(line_links(line) for line in markdown.split("\n"))
-
-
 def bare_links(text: str, paths: dict[str, str]) -> str:
     """Library URLs in plain text (a PDF's), as `<wiz:path>` links."""
 
@@ -487,15 +433,6 @@ def bare_links(text: str, paths: dict[str, str]) -> str:
         return f"<{target}>" if target.startswith("wiz:") else m.group(0)
 
     return LIBRARY_URL.sub(sub, text)
-
-
-def roman(n: int) -> str:
-    out = ""
-    for value, numeral in [(10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")]:
-        while n >= value:
-            out += numeral
-            n -= value
-    return out
 
 
 def marker(kind: str, n: int) -> str:
@@ -684,7 +621,7 @@ def assign_paths(pages: list[Page]) -> None:
     by_name: dict[str, list[Page]] = {}
     for page in pages:
         folder = KINDS[page.kind][1]
-        by_name.setdefault(f"{folder}/{slugify(page.title)}", []).append(page)
+        by_name.setdefault(f"{folder}/{slugify(page.title, 80)}", []).append(page)
     for name, group in by_name.items():
         for page in group:
             suffix = f"-{page.identifier.split('_')[1]}" if len(group) > 1 else ""
@@ -743,50 +680,12 @@ def media_path(page: Page) -> str:
     return f"files/{page.path}.{page.original[1]}"
 
 
-class Dumper(yaml.SafeDumper):
-    """Quotes digit strings such as 000159, which YAML 1.2 reads as numbers."""
-
-
-def represent_str(dumper: yaml.SafeDumper, value: str) -> yaml.ScalarNode:
-    style = "'" if value.isdigit() else None
-    return dumper.represent_scalar("tag:yaml.org,2002:str", value, style=style)
-
-
-Dumper.add_representer(str, represent_str)
-
-
-def render(
-    page: Page,
-    related: list[str],
-    by_id: dict[str, Page],
-    mirrors: Mirrors,
-    body: str,
-) -> str:
-    fm = yaml.dump(
-        frontmatter(page, related, by_id, mirrors),
-        Dumper=Dumper,
-        sort_keys=False,
-        allow_unicode=True,
-        width=10**6,
-    )
-    return f"---\n{fm}---\n\n{body}"
-
-
 # Fetching --------------------------------------------------------------------
 
 
-class Fetcher:
-    def __init__(self, cache: Path | None, delay: float) -> None:
-        self.cache = cache
-        self.delay = delay
-        self.client = httpx.Client(
-            headers={"User-Agent": "policy-library-sync"},
-            follow_redirects=True,
-            timeout=60,
-            transport=httpx.HTTPTransport(retries=3),
-        )
-
-    def get(self, url: str, key: str) -> tuple[bytes, dict[str, str]]:
+class Fetcher(vault_mirror.Fetcher):
+    def need(self, url: str, key: str) -> tuple[bytes, dict[str, str]]:
+        """The response and its headers; a 404 is an error."""
         found = self.find(url, key)
         if found is None:
             raise RuntimeError(f"{url}: not found")
@@ -848,32 +747,6 @@ def extension(meta: dict[str, str]) -> str:
 # Writing ---------------------------------------------------------------------
 
 
-def write_tree(vault: Path, files: dict[str, bytes]) -> tuple[int, int]:
-    """Make the managed folders hold exactly `files`; returns (written, removed)."""
-    written = removed = 0
-    for rel, data in files.items():
-        target = vault / rel
-        if target.exists() and target.read_bytes() == data:
-            continue
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
-        written += 1
-    for root in [*FOLDERS, "files"]:
-        base = vault / root
-        if not base.exists():
-            continue
-        for existing in sorted(base.rglob("*"), reverse=True):
-            rel = existing.relative_to(vault).as_posix()
-            if existing.is_file() and rel not in files:
-                existing.unlink()
-                removed += 1
-            elif existing.is_dir() and not any(existing.iterdir()):
-                existing.rmdir()
-        if not any(base.iterdir()):
-            base.rmdir()
-    return written, removed
-
-
 def held_identifiers(vault: Path) -> set[str]:
     """The document numbers the vault already has a record for."""
     records = (p for folder in FOLDERS for p in (vault / folder).glob("*.md"))
@@ -886,11 +759,9 @@ def main(
     delay: float = typer.Option(1.0, help="seconds between requests"),
     min_documents: int = typer.Option(400, help="abort if the index lists fewer"),
 ) -> None:
-    for tool in ["pandoc", "pdftotext"]:
-        if not shutil.which(tool):
-            raise SystemExit(f"{tool} is not on the PATH")
-    fetch = Fetcher(cache, delay)
-    index = parse_index(fetch.get(INDEX_URL, "index.html")[0].decode(errors="replace"))
+    require("pandoc", "pdftotext")
+    fetch = Fetcher("policy-library-sync", cache, delay, timeout=60)
+    index = parse_index(fetch.need(INDEX_URL, "index.html")[0].decode(errors="replace"))
     if len(index) < min_documents:
         raise SystemExit(f"the index lists only {len(index)} documents; not syncing")
 
@@ -943,17 +814,16 @@ def main(
                 url, key = f"{BASE}/ppl/pdfdownload/{page.pdf_id}", f"pdf-{page.pdf_id}"
             else:
                 raise RuntimeError(f"{page.identifier}: no text and no original")
-            data, meta = fetch.get(url, f"originals/{key}")
+            data, meta = fetch.need(url, f"originals/{key}")
             page.original = (data, extension(meta))
             body = original_markdown(data, page.original[1], paths, mirrors)
             files[media_path(page)] = data
         bodies[page.identifier] = tidy(wiki_links(body))
     rel = relations(pages)
     for page in pages:
-        files[f"{page.path}.md"] = render(
-            page, rel.get(page.identifier, []), by_id, mirrors, bodies[page.identifier]
-        ).encode()
-    written, removed = write_tree(vault, files)
+        fm = frontmatter(page, rel.get(page.identifier, []), by_id, mirrors)
+        files[f"{page.path}.md"] = record_text(fm, bodies[page.identifier]).encode()
+    written, removed = write_tree(vault, files, [*FOLDERS, "files"])
     typer.echo(f"{len(pages)} documents: {written} files written, {removed} removed")
 
 

@@ -1,0 +1,10 @@
+[project]
+name = "vault-mirror"
+version = "0.0.0"
+description = "What the vault mirrors (bin/*-sync) share"
+requires-python = ">=3.12"
+dependencies = ["httpx", "pyyaml"]
+
+[build-system]
+requires = ["uv_build>=0.13,<0.14"]
+build-backend = "uv_build"

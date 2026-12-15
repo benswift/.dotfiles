@@ -54,10 +54,12 @@ jobs:
                 --python "$(uv python find --script "$script")" "$script"
             done
           # The Python that isn't a uv script: the kiosk's own helpers
-          # (standard library only), and the tests' conftest, which needs
-          # pytest and so borrows a test's environment.
+          # (standard library only), and two that borrow a script's
+          # environment, the mirrors' shared package and the tests' conftest.
           uvx ty@0.0.111 check --quiet --error-on-warning \
             lib/kiosk/kiosk-watchdog.py lib/kiosk/serve.py
+          uvx ty@0.0.111 check --quiet --error-on-warning \
+            --python "$(uv python find --script bin/policy-library-sync)" lib/vault-mirror
           uvx ty@0.0.111 check --quiet --error-on-warning \
             --python "$(uv python find --script tests/test_dotfiles.py)" tests/conftest.py
       - name: Install converters
@@ -68,7 +70,8 @@ jobs:
         # wiz comes from a private repo, so their integration suites stay local.
         run: >-
           uv run --no-project --with pytest --with pytest-xdist --with lxml
-          --with typer --with pyyaml python -m pytest tests -n 2 -q
+          --with typer --with pyyaml --with-editable lib/vault-mirror
+          python -m pytest tests -n 2 -q
           --ignore=tests/test_helix.py --ignore=tests/test_mitos.py
           --ignore=tests/test_oncall_wiz.py
   dependencies:
