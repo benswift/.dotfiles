@@ -34,8 +34,7 @@ class Handler(SimpleHTTPRequestHandler):
         self.grub = grub
         super().__init__(*args, **kwargs)
 
-    def boot_disk_next(self) -> None:
-        live, installed = self.grub
+    def boot_disk_next(self, live: Path, installed: Path) -> None:
         tmp = live.with_name(live.name + ".tmp")
         shutil.copyfile(installed, tmp)
         tmp.chmod(0o644)
@@ -48,7 +47,7 @@ class Handler(SimpleHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path == "/installed":
             if self.grub:
-                self.boot_disk_next()
+                self.boot_disk_next(*self.grub)
             self.record("installed")
             self.send_response(204)
             self.end_headers()
