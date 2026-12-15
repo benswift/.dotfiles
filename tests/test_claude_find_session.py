@@ -215,3 +215,7 @@ def test_codex_sessions_are_searched_without_injected_instructions(home: Path) -
 
 def test_the_searching_session_is_left_out(home: Path) -> None:
     assert find(home, "anat", session="daysy-cv").returncode == 1
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-n", "auto", "-q"]))

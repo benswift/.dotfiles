@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -338,3 +339,7 @@ def test_links_into_the_other_mirrors(library: dict[str, Path]) -> None:
         "[[legislation/australian-national-university-governance-statute-2024|"
         "the statute]]"
     ) in procedure
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-n", "auto", "-q"]))
