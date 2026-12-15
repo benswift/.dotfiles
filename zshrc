@@ -44,8 +44,10 @@ sysup() {
         HOMEBREW_NO_UPGRADE_AUTO_UPDATES_CASKS=1 brew upgrade --formula --yes
     else
         sudo apt update && sudo apt upgrade -y
-        mise self-update -y
     fi
+    # install.sh's mise is the mise.run binary on both platforms, which no
+    # package manager upgrades.
+    mise self-update -y
     mise plugin update
     mise upgrade -y
     uv tool upgrade --all
