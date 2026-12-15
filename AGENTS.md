@@ -20,7 +20,7 @@ repeat what the scripts already document.
 
 ## Key commands
 
-- `dotfiles` --- `doctor`, `update` and the rest (`dotfiles --help`).
+- `dotfiles` --- `doctor`, `update`, `jobs` and the rest (`dotfiles --help`).
   `dotfiles settings` lists keys a machine's merged agent settings hold beyond
   the repo's layers, to promote into one
 - `./install.sh` --- bootstrap a new machine (also works via curl)
@@ -43,11 +43,17 @@ command such as `/model` may change; `lib/settings-merge.jq` has the rules.
 **Never edit the live file to change a shared setting**: edit a layer and run
 `create_symlinks.sh`.
 
+A job is a systemd unit in `systemd/user/` (linked on every Linux host) or a
+plist in `launchd/`. **List it in `HOST_JOBS` (same file) for each host that
+runs it**: `dotfiles jobs`, which `dotfiles update` also runs, enables what the
+host lists, and `dotfiles doctor` fails on a listed job that isn't enabled and
+on an enabled one that isn't listed.
+
 Paths with no symlink targets, so absent from the manifest: `bin/` (on `PATH`
-via `zshenv`), `launchd/` (plists installed by hand, instructions in each
-header), `lib/` (bash helpers), `tests/` (uv single-file tests, run directly:
-`./tests/test_mitos.py`), `backlog/` (Backlog.md tasks), `oxfmtrc.json` (shared
-markdown/TOML format config).
+via `zshenv`), `launchd/` (installed by `dotfiles jobs`), `lib/` (bash helpers),
+`tests/` (uv single-file tests, run directly: `./tests/test_mitos.py`),
+`backlog/` (Backlog.md tasks), `oxfmtrc.json` (shared markdown/TOML format
+config).
 
 Editor and multiplexer config: `mitos/`, `ghostty/`, `rex/` (weddle runs the Rex
 server from `systemd/user/rex.service` with the binary from `bin/rex-install`;

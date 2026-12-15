@@ -13,9 +13,8 @@
   bin/wait-for-network skips a wake before wifi is up. Both exit 0: the next
   slot retries. wiz due's own stamps mean nothing runs twice.
 
-  Install:
-    cp ~/.dotfiles/launchd/com.benswift.wiz-due.plist ~/Library/LaunchAgents/
-    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.benswift.wiz-due.plist
+  `dotfiles jobs` installs and loads it on the hosts whose HOST_JOBS
+  (lib/symlink-manifest.sh) list it.
 -->
 <plist version="1.0">
 <dict>

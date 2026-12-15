@@ -11,11 +11,8 @@
   incremental case and bounds a run that straddles sleep; a genuinely large
   change lands over a couple of runs.
 
-  Install (not in the symlink manifest because ~/Library only exists on
-  macOS):
-
-    cp ~/.dotfiles/launchd/com.benswift.push-to-weddle.plist ~/Library/LaunchAgents/
-    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.benswift.push-to-weddle.plist
+  `dotfiles jobs` installs and loads it on the hosts whose HOST_JOBS
+  (lib/symlink-manifest.sh) list it.
 -->
 <plist version="1.0">
 <dict>

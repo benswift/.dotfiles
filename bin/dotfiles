@@ -320,21 +320,21 @@ check_directories() {
 }
 
 # One tracked plist: installed, identical to the tracked copy, loaded, and not
-# broken. Also used by the private overlay's check_private.
+# broken.
 check_launchd_job() {
     local plist="$1" label installed job
     label=$(basename "$plist" .plist)
     installed="$HOME/Library/LaunchAgents/$label.plist"
     if [[ ! -f "$installed" ]]; then
-        check_fail "$label not installed (see ${plist#"$DOTFILES_DIR"/} header)"
+        check_fail "$label not installed --- run 'dotfiles jobs'"
         return
     fi
     if ! cmp -s "$plist" "$installed"; then
-        check_fail "$label installed copy differs from ${plist#"$DOTFILES_DIR"/}"
+        check_fail "$label installed copy differs from ${plist#"$DOTFILES_DIR"/} --- run 'dotfiles jobs'"
         return
     fi
     if ! launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1; then
-        check_fail "$label not loaded (launchctl bootstrap it)"
+        check_fail "$label not loaded --- run 'dotfiles jobs'"
         return
     fi
     # Broken is launchd-run's verdict, not launchd's last exit code, which is
@@ -349,28 +349,44 @@ check_launchd_job() {
     fi
 }
 
-# The plists in launchd/ are installed by hand (see each header), so this is
-# what notices an installed copy drifting from the tracked one, a job that was
-# never bootstrapped, or one launchd-run has paged about.
-check_launchd() {
-    [[ "$OSTYPE" == darwin* ]] || return 0
-    section "Checking launchd jobs..."
+# HOST_JOBS (lib/symlink-manifest.sh) against what this host runs, both ways.
+# `dotfiles jobs` starts a listed job that is missing; one that runs here
+# unlisted is only reported, with the command that stops it.
+check_jobs() {
+    section "Checking jobs..."
 
-    local plist label
-    for plist in "$DOTFILES_DIR"/launchd/*.plist; do
-        label=$(basename "$plist" .plist)
-        check_launchd_job "$plist"
-    done
+    local job listed=" ${HOST_JOBS[*]-} "
+    if [[ "$(uname -s)" == Darwin ]]; then
+        for job in ${HOST_JOBS[@]+"${HOST_JOBS[@]}"}; do
+            check_launchd_job "$DOTFILES_DIR/$job"
+        done
+        local stray label
+        for stray in "$HOME"/Library/LaunchAgents/com.benswift.*.plist "$HOME"/Library/LaunchAgents/com.xwmx.*.plist; do
+            [[ -f "$stray" ]] || continue
+            label=$(basename "$stray" .plist)
+            [[ "$listed" == *"/$label.plist "* ]] ||
+                check_fail "$label installed, but not one of this host's jobs (launchctl bootout gui/$(id -u)/$label, then remove $stray)"
+        done
+        return 0
+    fi
 
-    # A plist left behind by a job that no longer exists in launchd/ (or the
-    # private overlay's) keeps running whatever it pointed at.
-    local stray
-    for stray in "$HOME"/Library/LaunchAgents/com.benswift.*.plist "$HOME"/Library/LaunchAgents/com.xwmx.*.plist; do
-        [[ -f "$stray" ]] || continue
-        label=$(basename "$stray" .plist)
-        [[ -f "$DOTFILES_DIR/launchd/$label.plist" || -f "$PRIVATE_DIR/launchd/$label.plist" ]] ||
-            check_warn "$label installed but not in launchd/ (bootout and remove it)"
+    for job in ${HOST_JOBS[@]+"${HOST_JOBS[@]}"}; do
+        if systemctl --user is-enabled --quiet "$job" 2>/dev/null; then
+            check_pass "$job enabled"
+        else
+            check_fail "$job not enabled --- run 'dotfiles jobs'"
+        fi
     done
+    # Of the units the manifest links, leaving out templates and drop-ins.
+    local entry unit
+    for entry in "${SYMLINK_MANIFEST[@]}"; do
+        unit="${entry##*/}"
+        [[ "$entry" == *:\~/.config/systemd/user/"$unit" && "$unit" != *@* ]] || continue
+        [[ "$listed" == *" $unit "* ]] && continue
+        [[ "$(systemctl --user is-enabled "$unit" 2>/dev/null)" == enabled ]] &&
+            check_fail "$unit enabled, but not one of this host's jobs (systemctl --user disable --now $unit)"
+    done
+    return 0
 }
 
 check_skill_yaml() {
@@ -446,7 +462,7 @@ doctor() {
     check_script_deps
     check_mise_tools
     check_directories
-    check_launchd
+    check_jobs
     check_private
     check_agent_config
 
@@ -460,6 +476,42 @@ doctor() {
         echo "Run '$DOTFILES_DIR/install.sh' for full setup"
         return 1
     fi
+}
+
+# Install one HOST_JOBS plist and load it, unless the installed copy is this
+# one and already loaded: reloading stops a run in progress.
+install_launchd_job() {
+    local plist="$1" label installed domain
+    label=$(basename "$plist" .plist)
+    installed="$HOME/Library/LaunchAgents/$label.plist"
+    domain="gui/$(id -u)"
+    if cmp -s "$plist" "$installed" && launchctl print "$domain/$label" &>/dev/null; then
+        return 0
+    fi
+    mkdir -p "$(dirname "$installed")" && cp "$plist" "$installed" || return 1
+    launchctl bootout "$domain/$label" 2>/dev/null || true
+    launchctl bootstrap "$domain" "$installed" && echo "Loaded $label"
+}
+
+# Make this host run the jobs HOST_JOBS (lib/symlink-manifest.sh) lists, and
+# pick up any job definition a pull changed. An enabled unit is left as it is,
+# running or not: some (portal-headless) are stopped on purpose.
+sync_jobs() {
+    local job failed=0
+    if [[ "$(uname -s)" == Darwin ]]; then
+        for job in ${HOST_JOBS[@]+"${HOST_JOBS[@]}"}; do
+            install_launchd_job "$DOTFILES_DIR/$job" || failed=1
+        done
+        return "$failed"
+    fi
+    # Units are links into the repo, so the manager holds the old definition
+    # of one a pull just changed until it reloads.
+    systemctl --user daemon-reload || return 1
+    for job in ${HOST_JOBS[@]+"${HOST_JOBS[@]}"}; do
+        systemctl --user is-enabled --quiet "$job" 2>/dev/null && continue
+        systemctl --user enable --now "$job" && echo "Enabled $job" || failed=1
+    done
+    return "$failed"
 }
 
 update() {
@@ -507,6 +559,8 @@ update() {
     "$DOTFILES_DIR/bin/sync-agent-config" --update-claude
     "$DOTFILES_DIR/bin/lumis-parsers" --update || echo "parser sync failed --- yazi previews fall back to bat"
     private_setup
+    # Last, so a job this run enables starts with its tools already installed.
+    sync_jobs || echo "some jobs didn't start --- see above, then run 'dotfiles jobs'"
     echo "Done!"
 }
 
@@ -544,15 +598,20 @@ usage() {
     echo "Commands:"
     echo "  doctor    Check if everything is set up correctly"
     echo "  update    Pull latest changes and re-run symlinks"
+    echo "  jobs      Enable the jobs this host runs (HOST_JOBS in lib/symlink-manifest.sh)"
     echo "  settings  Show machine-local changes to merged agent settings"
     echo "  edit      Open dotfiles in editor"
     echo "  cd        Print dotfiles directory (use: cd \$(dotfiles cd))"
     echo ""
 }
 
+# Sourced (by the tests), it only defines the functions above.
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
+
 case "${1:-}" in
 doctor) doctor ;;
 update) update ;;
+jobs) sync_jobs ;;
 settings) settings ;;
 edit) "${EDITOR:-ms}" "$DOTFILES_DIR" ;;
 cd) echo "$DOTFILES_DIR" ;;
