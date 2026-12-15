@@ -11,8 +11,8 @@
   incremental case and bounds a run that straddles sleep; a genuinely large
   change lands over a couple of runs.
 
-  `dotfiles jobs` installs and loads it on the hosts whose HOST_JOBS
-  (lib/symlink-manifest.sh) list it.
+  `dotfiles jobs` installs and loads it on the hosts whose jobs
+  (manifest.toml) list it.
 -->
 <plist version="1.0">
 <dict>

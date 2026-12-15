@@ -20,34 +20,37 @@ repeat what the scripts already document.
 
 ## Key commands
 
-- `dotfiles` --- `doctor`, `update`, `jobs` and the rest (`dotfiles --help`).
-  `dotfiles settings` lists keys a machine's merged agent settings hold beyond
-  the repo's layers, to promote into one
+- `dotfiles` --- `update`, `apply`, `link`, `jobs`, `doctor` and the rest
+  (`bin/dotfiles`'s header says what each does). `dotfiles settings` lists keys
+  a machine's merged agent settings hold beyond the repo's layers, to promote
+  into one
 - `./install.sh` --- bootstrap a new machine (also works via curl)
-- `./create_symlinks.sh` --- create/update symlinks only
 
 ## Repo structure
 
-Config files are symlinked into place (`~/.config/...`, `~/.zshrc`, etc.) by
-`create_symlinks.sh`. **Add every new link to `lib/symlink-manifest.sh`** --- it
-is the single source of truth, consumed by both `create_symlinks.sh` (to create)
-and `dotfiles doctor` (to verify). Repo filenames usually drop the leading dot
-(`~/.zshrc` -> `zshrc`).
+`manifest.toml` says what each machine gets: links, merged settings files and
+jobs, for every host, one OS or one machine (its header describes the tables).
+`bin/dotfiles` works out the steps that would bring a machine in line with it;
+`dotfiles link` and `dotfiles jobs` take them, and `dotfiles doctor` fails while
+any is outstanding. **Add every new link and job to `manifest.toml`**; a unit
+file added under `systemd/user/` is linked without an entry. Repo filenames
+usually drop the leading dot (`~/.zshrc` -> `zshrc`).
+
+`bin/dotfiles` has no dependencies, because `install.sh` runs it before anything
+else is installed. Keep it that way.
 
 Agent settings files that their tool rewrites (`claude/settings.json`,
-`antigravity/settings.json`) are merged into place instead
-(`JSON_MERGE_MANIFEST`), so tool writes never dirty the repo. Put a key in the
-enforced file (`<name>.json`) when the repo should own it on every machine, and
-in the seed file (`<name>.seed.json`) when it's only a default that a tool
-command such as `/model` may change; `lib/settings-merge.jq` has the rules.
-**Never edit the live file to change a shared setting**: edit a layer and run
-`create_symlinks.sh`.
+`antigravity/settings.json`) are merged into place instead (the manifest's
+`merges`), so tool writes never dirty the repo. Put a key in the enforced file
+(`<name>.json`) when the repo should own it on every machine, and in the seed
+file (`<name>.seed.json`) when it's only a default that a tool command such as
+`/model` may change; `merge_settings` in `bin/dotfiles` has the rules. **Never
+edit the live file to change a shared setting**: edit a layer and run
+`dotfiles link`.
 
 A job is a systemd unit in `systemd/user/` (linked on every Linux host) or a
-plist in `launchd/`. **List it in `HOST_JOBS` (same file) for each host that
-runs it**: `dotfiles jobs`, which `dotfiles update` also runs, enables what the
-host lists, and `dotfiles doctor` fails on a listed job that isn't enabled and
-on an enabled one that isn't listed.
+plist in `launchd/`. **List it in the manifest's `jobs` for each host that runs
+it**: one enabled on a host that doesn't list it is a doctor failure.
 
 Paths with no symlink targets, so absent from the manifest: `bin/` (on `PATH`
 via `zshenv`), `launchd/` (installed by `dotfiles jobs`), `lib/` (bash helpers),
@@ -66,8 +69,8 @@ daysy's Rex.app connects to it). AI agents: `claude/`, `codex/`, `antigravity/`,
 inside this checkout: gitignored here, re-included for rg/fd/mitos by `.ignore`.
 It holds mail, weddle's backups, private ssh hosts and anything else naming
 institutional accounts or infrastructure, and has its own `AGENTS.md`.
-`lib/private.sh` lists the hooks it plugs into. Nothing public may depend on it:
-every hook is optional, so a machine without it still bootstraps.
+`bin/dotfiles`'s header lists the hooks it plugs into. Nothing public may depend
+on it: every hook is optional, so a machine without it still bootstraps.
 
 **Changes under `private/` are invisible to this repo's git.** `git status` here
 won't show them, and committing here won't include them. Commit and push them in

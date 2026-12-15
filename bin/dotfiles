@@ -1,636 +1,1097 @@
-#!/usr/bin/env bash
-#
-# Dotfiles management command
-# Usage: dotfiles <command>
-#
-set -euo pipefail
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
+"""dotfiles: put this checkout's config in place on a machine, and check it.
 
-DOTFILES_DIR="${DOTFILES_DIR:-$HOME/.dotfiles}"
+    dotfiles update     pull this repo and the private overlay, then apply
+    dotfiles apply      link, install tools, run the builds, sync agent config
+                        and start this host's jobs
+    dotfiles link [-n]  links and merged settings files only
+    dotfiles jobs [-n]  this host's jobs only
+    dotfiles doctor     check all of it, and the tools the rest relies on
+    dotfiles settings   machine-local changes to the merged settings files
+    dotfiles edit       open the checkout in $EDITOR
+    dotfiles cd         print the checkout's path (cd "$(dotfiles cd)")
 
-source "$DOTFILES_DIR/lib/log.sh"
-source "$DOTFILES_DIR/lib/symlink-manifest.sh"
-source "$DOTFILES_DIR/lib/private.sh"
+manifest.toml says what a machine should have, and its header describes the
+tables. `link` and `jobs` work out the steps that would bring this machine in
+line and take them. Doctor reports the same steps as failures, so there is one
+account of what "in line" means.
 
-pass=0
-fail=0
-warn=0
+No dependencies: install.sh runs this before anything else is installed, with
+only uv to hand.
 
-check_pass() {
-    echo -e "  ${GREEN}✓${NC} $1"
-    ((pass++)) || true
+The private overlay (benswift/dotfiles-private, cloned at private/ and
+gitignored here) plugs in at fixed points, each optional, so a machine without
+it still bootstraps:
+
+    private/manifest.toml  more links and jobs, read like manifest.toml
+    private/setup          installs what the overlay needs (run by `apply`)
+    private/doctor         its checks: one "pass|fail|warn<TAB>text" line each
+    private/bin/           on PATH (zshenv, bin/launchd-run, wiz-due.service)
+    private/ssh_config     Included by ssh_config
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import io
+import json
+import os
+import platform
+import plistlib
+import re
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import tomllib
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from dataclasses import dataclass
+from functools import partial
+from pathlib import Path
+from typing import Any, NoReturn
+
+OVERLAY_REPO = os.environ.get(
+    "DOTFILES_PRIVATE_REPO", "git@github.com:benswift/dotfiles-private.git"
+)
+# launchd labels this repo and its predecessors have installed: a plist under
+# one of these that the host doesn't list is a job left behind.
+LAUNCHD_PREFIXES = ("com.benswift", "com.xwmx")
+# The registry is how wiz's commands and the wiz-due scheduler find the vaults.
+# watson knows only the lx vault, whose automation it runs.
+VAULTS = {"watson": ("lx",)}
+DEFAULT_VAULTS = ("anu", "ben", "hdr", "lx", "queritas")
+OPTIONAL_TOOLS = ("mu", "mbsync", "msmtp", "rclone", "fzf", "mosh")
+# bin/oncall pages with these two, and a page it can't send is only logged.
+PAGING_SECRETS = ("PUSHOVER_TOKEN", "PUSHOVER_USER_KEY")
+
+COLOUR = sys.stdout.isatty() and "NO_COLOR" not in os.environ
+
+
+def paint(code: str, text: str) -> str:
+    return f"\033[{code}m{text}\033[0m" if COLOUR else text
+
+
+MARKS = {
+    "pass": paint("0;32", "✓"),
+    "fail": paint("0;31", "✗"),
+    "warn": paint("1;33", "⚠"),
 }
-check_fail() {
-    echo -e "  ${RED}✗${NC} $1"
-    ((fail++)) || true
-}
-check_warn() {
-    echo -e "  ${YELLOW}⚠${NC} $1 ${CYAN}(optional)${NC}"
-    ((warn++)) || true
-}
-section() { echo -e "\n${CYAN}$1${NC}"; }
 
-command_exists() { command -v "$1" &>/dev/null; }
 
-symlink_valid() {
-    local target="$1"
-    [[ -L "$target" && -e "$target" ]]
-}
+@dataclass(frozen=True)
+class Machine:
+    host: str  # as `hostname -s` gives it
+    system: str  # "linux" or "macos", the manifest's names
+    home: Path
+    checkout: Path
+    state: Path  # this tool's own state directory
 
-check_shell() {
-    if [[ "$SHELL" == *zsh ]]; then
-        check_pass "zsh is login shell"
+    @property
+    def overlay(self) -> Path:
+        return self.checkout / "private"
+
+    @classmethod
+    def current(cls) -> Machine:
+        home = Path.home()
+        state = Path(os.environ.get("XDG_STATE_HOME") or home / ".local/state")
+        return cls(
+            host=socket.gethostname().split(".")[0],
+            system="macos" if platform.system() == "Darwin" else "linux",
+            home=home,
+            checkout=Path(__file__).resolve().parent.parent,
+            state=state / "dotfiles",
+        )
+
+    def show(self, path: Path) -> str:
+        if path.is_relative_to(self.home):
+            return f"~/{path.relative_to(self.home)}"
+        return str(path)
+
+
+# --- The manifest ---------------------------------------------------------
+
+
+class ManifestError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Link:
+    target: Path
+    source: Path
+    replace: bool = False
+
+
+@dataclass(frozen=True)
+class Merge:
+    target: Path
+    enforced: Path
+
+    @property
+    def seed(self) -> Path:
+        return self.enforced.with_suffix(".seed.json")
+
+
+@dataclass(frozen=True)
+class Desired:
+    """What the manifests ask of one machine."""
+
+    links: tuple[Link, ...]
+    merges: tuple[Merge, ...]
+    units: tuple[str, ...]
+    plists: tuple[Path, ...]
+
+
+TABLES: dict[str, type] = {"links": dict, "trees": dict, "merges": dict, "jobs": list}
+
+
+def check_scope(scope: Any, where: str, also: Iterable[str] = ()) -> None:
+    if not isinstance(scope, dict):
+        raise ManifestError(f"{where} should be a table")
+    for key, value in scope.items():
+        if key in also:
+            continue
+        if key not in TABLES:
+            raise ManifestError(f"{where} has an unknown key '{key}'")
+        if not isinstance(value, TABLES[key]):
+            raise ManifestError(f"{where}: {key} is not a {TABLES[key].__name__}")
+    for target, spec in scope.get("links", {}).items():
+        if isinstance(spec, str):
+            continue
+        if not isinstance(spec, dict) or not {"source"} <= spec.keys() <= {
+            "source",
+            "replace",
+        }:
+            raise ManifestError(
+                f"{where}: link {target} should be a source, or "
+                "{ source = ..., replace = true }"
+            )
+
+
+def read_manifest(path: Path) -> dict[str, Any]:
+    """Parse a manifest, rejecting any table or key the header doesn't describe."""
+    manifest = tomllib.loads(path.read_text())
+    check_scope(manifest, f"{path}", also=("linux", "macos", "host"))
+    for system in ("linux", "macos"):
+        check_scope(manifest.get(system, {}), f"{path} [{system}]")
+    hosts = manifest.get("host", {})
+    if not isinstance(hosts, dict):
+        raise ManifestError(f"{path} [host] should be a table of hosts")
+    for host, scope in hosts.items():
+        check_scope(scope, f"{path} [host.{host}]")
+    return manifest
+
+
+def resolve(manifests: Sequence[Path], machine: Machine) -> Desired:
+    """Everything the manifests give this machine: its top-level, OS and host tables."""
+    links: dict[Path, Link] = {}
+    merges: dict[Path, Merge] = {}
+    units: list[str] = []
+    plists: list[Path] = []
+
+    def claim(target: str, path: Path) -> Path:
+        if not target.startswith("~/"):
+            raise ManifestError(f"{path}: target {target} should start with ~/")
+        full = machine.home / target[2:]
+        if full in links or full in merges:
+            raise ManifestError(f"{path}: {target} is listed twice for this host")
+        return full
+
+    def source(relative: str, path: Path) -> Path:
+        full = path.parent / relative
+        if not full.exists():
+            raise ManifestError(f"{path}: source {relative} does not exist")
+        return full
+
+    for path in manifests:
+        manifest = read_manifest(path)
+        host = manifest.get("host", {}).get(machine.host, {})
+        for scope in (manifest, manifest.get(machine.system, {}), host):
+            for target, spec in scope.get("links", {}).items():
+                spec = {"source": spec} if isinstance(spec, str) else spec
+                full = claim(target, path)
+                links[full] = Link(
+                    full, source(spec["source"], path), spec.get("replace", False)
+                )
+            for target, tree in scope.get("trees", {}).items():
+                root = source(tree, path)
+                for file in sorted(p for p in root.rglob("*") if p.is_file()):
+                    full = claim(f"{target}/{file.relative_to(root)}", path)
+                    links[full] = Link(full, file)
+            for target, enforced in scope.get("merges", {}).items():
+                full = claim(target, path)
+                merges[full] = Merge(full, source(enforced, path))
+            for job in scope.get("jobs", []):
+                if job.endswith(".plist"):
+                    plists.append(source(job, path))
+                else:
+                    units.append(job)
+
+    if machine.system == "linux" and plists:
+        raise ManifestError(f"a launchd plist is listed for {machine.host}, on Linux")
+    if machine.system == "macos" and units:
+        raise ManifestError(f"a systemd unit is listed for {machine.host}, a Mac")
+    return Desired(
+        tuple(links.values()), tuple(merges.values()), tuple(units), tuple(plists)
+    )
+
+
+def manifests(machine: Machine) -> list[Path]:
+    paths = [machine.checkout / "manifest.toml", machine.overlay / "manifest.toml"]
+    return [path for path in paths if path.is_file()]
+
+
+# --- Steps ----------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Step:
+    """One change that would bring the machine in line with the manifest.
+
+    `run` makes the change. A step without one needs a person: a file in a
+    link's way, or a job running where it isn't listed.
+    """
+
+    summary: str
+    run: Callable[[], object] | None = None
+
+
+def reason(error: Exception) -> str:
+    """Why a command failed: what it said, where it said anything."""
+    return str(getattr(error, "stderr", None) or error).strip()
+
+
+def take(steps: Sequence[Step], *, dry_run: bool = False) -> bool:
+    """Take each step in turn, reporting it; False if any is left outstanding."""
+    done = True
+    for step in steps:
+        if step.run is None:
+            print(f"{MARKS['fail']} {step.summary}")
+            done = False
+        elif dry_run:
+            print(f"would {step.summary}")
+        else:
+            try:
+                step.run()
+            except (OSError, subprocess.CalledProcessError) as error:
+                print(f"{MARKS['fail']} {step.summary}: {reason(error)}")
+                done = False
+            else:
+                print(f"{MARKS['pass']} {step.summary}")
+    return done
+
+
+# --- Links ----------------------------------------------------------------
+
+
+def place_link(link: Link) -> None:
+    link.target.parent.mkdir(parents=True, exist_ok=True)
+    # Made beside the target and renamed over it, which replaces an existing
+    # link to a directory where writing through it would land inside.
+    staged = link.target.with_name(f"{link.target.name}.dotfiles-new")
+    staged.unlink(missing_ok=True)
+    staged.symlink_to(link.source)
+    staged.replace(link.target)
+
+
+def replace_file(link: Link) -> None:
+    if link.target.read_bytes() != link.source.read_bytes():
+        stamp = time.strftime("%Y%m%d%H%M%S")
+        link.target.rename(link.target.with_name(f"{link.target.name}.backup.{stamp}"))
+    place_link(link)
+
+
+def remove_link(target: Path) -> None:
+    target.unlink()
+    with contextlib.suppress(OSError):
+        target.parent.rmdir()
+
+
+def recorded_links(machine: Machine) -> list[Path]:
+    record = machine.state / "links"
+    lines = record.read_text().splitlines() if record.is_file() else []
+    return [Path(line) for line in lines]
+
+
+def record_links(machine: Machine, desired: Desired) -> None:
+    machine.state.mkdir(parents=True, exist_ok=True)
+    targets = "".join(f"{link.target}\n" for link in desired.links)
+    (machine.state / "links").write_text(targets)
+
+
+def plan_links(desired: Desired, machine: Machine) -> list[Step]:
+    steps = []
+    for link in desired.links:
+        target, source = (
+            machine.show(link.target),
+            link.source.relative_to(machine.checkout),
+        )
+        if link.target.is_symlink() or not link.target.exists():
+            if not link.target.is_symlink() or os.readlink(link.target) != str(
+                link.source
+            ):
+                steps.append(
+                    Step(f"link {target} -> {source}", partial(place_link, link))
+                )
+        elif link.replace:
+            summary = f"replace {target} with a link to {source}, keeping a changed file as a .backup"
+            steps.append(Step(summary, partial(replace_file, link)))
+        else:
+            steps.append(Step(f"{target} exists and is not a link: move it aside"))
+    # A link an earlier run made whose entry has since left the manifest: a
+    # retired config's, or a unit's on a host that no longer gets it. Only
+    # recorded links are candidates, and only while they still point here.
+    wanted = {link.target for link in desired.links}
+    for target in recorded_links(machine):
+        if target in wanted or not target.is_symlink():
+            continue
+        if Path(os.readlink(target)).is_relative_to(machine.checkout):
+            steps.append(
+                Step(
+                    f"remove stale link {machine.show(target)}",
+                    partial(remove_link, target),
+                )
+            )
+    return steps
+
+
+# --- Merged settings ------------------------------------------------------
+
+type Json = dict[str, Any]
+
+
+def merge_settings(live: Json, enforced: Json, seed: Json) -> Json:
+    """Merge a repo's settings layers into a tool's live settings.
+
+    Ownership is per top-level key. An enforced key is the repo's: it replaces
+    the live value wholesale, and a null deletes the key. A seed key is written
+    only where the live file lacks it, so a tool command (`/model`) can change
+    it for good. Every other live key is the machine's and is kept. `$schema`
+    in either layer is for editors and never written.
+    """
+    enforced = {key: value for key, value in enforced.items() if key != "$schema"}
+    seed = {key: value for key, value in seed.items() if key != "$schema"}
+    merged = {**seed, **live, **enforced}
+    return {
+        key: value
+        for key, value in merged.items()
+        if not (key in enforced and enforced[key] is None)
+    }
+
+
+def read_json(path: Path) -> Json:
+    text = path.read_text()
+    return json.loads(text) if text.strip() else {}
+
+
+def layers(merge: Merge) -> tuple[Json, Json]:
+    seed = read_json(merge.seed) if merge.seed.is_file() else {}
+    return read_json(merge.enforced), seed
+
+
+def write_settings(target: Path, settings: Json) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    staged = target.with_name(f"{target.name}.dotfiles-new")
+    staged.touch(mode=0o600)
+    staged.chmod(0o600)
+    staged.write_text(json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
+    staged.replace(target)
+
+
+def plan_merges(desired: Desired, machine: Machine) -> list[Step]:
+    steps = []
+    for merge in desired.merges:
+        # Absent, or a link left from when this file was linked: both count as empty.
+        present = merge.target.is_file() and not merge.target.is_symlink()
+        live = read_json(merge.target) if present else {}
+        merged = merge_settings(live, *layers(merge))
+        # Compared as JSON text, since Python calls true and 1 equal.
+        if not present or json.dumps(merged, sort_keys=True) != json.dumps(
+            live, sort_keys=True
+        ):
+            source = merge.enforced.relative_to(machine.checkout)
+            summary = f"merge {source} into {machine.show(merge.target)}"
+            steps.append(Step(summary, partial(write_settings, merge.target, merged)))
+    return steps
+
+
+def link(machine: Machine, desired: Desired, *, dry_run: bool = False) -> bool:
+    steps = plan_links(desired, machine) + plan_merges(desired, machine)
+    done = take(steps, dry_run=dry_run)
+    if not dry_run:
+        record_links(machine, desired)
+    if not steps:
+        print(f"{MARKS['pass']} {in_place(desired)}")
+    return done
+
+
+def in_place(desired: Desired) -> str:
+    return f"{len(desired.links)} links and {len(desired.merges)} merged settings files in place"
+
+
+# --- Jobs -----------------------------------------------------------------
+
+
+def systemctl(*args: str) -> str:
+    command = ["systemctl", "--user", *args]
+    return subprocess.run(command, check=True, capture_output=True, text=True).stdout
+
+
+def unit_properties(names: Sequence[str]) -> dict[str, dict[str, str]]:
+    """Each named unit's properties; a glob stands for the loaded units it matches."""
+    if not names:
+        return {}
+    shown = systemctl(
+        "show", "-p", "Id", "-p", "UnitFileState", "-p", "NeedDaemonReload", *names
+    )
+    blocks = (
+        dict(line.split("=", 1) for line in block.splitlines())
+        for block in shown.split("\n\n")
+        if block.strip()
+    )
+    return {block["Id"]: block for block in blocks}
+
+
+def plan_units(desired: Desired, machine: Machine) -> list[Step]:
+    unit_dir = machine.home / ".config/systemd/user"
+    ours = [
+        link.target for link in desired.links if link.target.is_relative_to(unit_dir)
+    ]
+    units = {target.name for target in ours if target.parent == unit_dir}
+    # Units are links into the repo, so the manager holds the old definition of
+    # one a pull changed until it reloads. That can be one of our units, a
+    # loaded instance of one of our templates, or a unit one of our drop-ins
+    # extends.
+    extended = {
+        t.parent.name.removesuffix(".d") for t in ours if t.parent.name.endswith(".d")
+    }
+    watched = (
+        {name.replace("@.", "@*.") for name in units} | extended | set(desired.units)
+    )
+    properties = unit_properties(sorted(watched))
+
+    def state(unit: str) -> str:
+        return properties.get(unit, {}).get("UnitFileState", "")
+
+    steps = []
+    stale = sorted(
+        unit for unit, held in properties.items() if held["NeedDaemonReload"] == "yes"
+    )
+    if stale:
+        summary = f"reload systemd's definition of {', '.join(stale)}"
+        steps.append(Step(summary, partial(systemctl, "daemon-reload")))
+    # An enabled unit is left as it is, running or not: some (portal-headless)
+    # are stopped on purpose.
+    steps += [
+        Step(f"enable {unit}", partial(systemctl, "enable", "--now", unit))
+        for unit in desired.units
+        if state(unit) != "enabled"
+    ]
+    steps += [
+        Step(
+            f"{unit} is enabled, but is not one of this host's jobs: "
+            f"systemctl --user disable --now {unit}"
+        )
+        for unit in sorted(units - set(desired.units))
+        if state(unit) == "enabled"
+    ]
+    return steps
+
+
+def launchctl(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["launchctl", *args], check=False, capture_output=True, text=True
+    )
+
+
+def load_agent(plist: Path, installed: Path, domain: str) -> None:
+    installed.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(plist, installed)
+    launchctl("bootout", f"{domain}/{plist.stem}")  # fails when it wasn't loaded
+    launchctl("bootstrap", domain, str(installed)).check_returncode()
+
+
+def plan_agents(desired: Desired, machine: Machine) -> list[Step]:
+    agents = machine.home / "Library/LaunchAgents"
+    domain = f"gui/{os.getuid()}"
+    steps = []
+    # A job whose installed plist is current and loaded is left alone:
+    # reloading one stops a run in progress.
+    for plist in desired.plists:
+        installed = agents / plist.name
+        if not installed.is_file():
+            why = "not installed"
+        elif installed.read_bytes() != plist.read_bytes():
+            why = "its plist has changed"
+        elif launchctl("print", f"{domain}/{plist.stem}").returncode:
+            why = "not loaded"
+        else:
+            continue
+        summary = f"install and load {plist.stem} ({why})"
+        steps.append(Step(summary, partial(load_agent, plist, installed, domain)))
+    listed = {plist.name for plist in desired.plists}
+    strays = sorted(
+        stray
+        for prefix in LAUNCHD_PREFIXES
+        for stray in agents.glob(f"{prefix}.*.plist")
+        if stray.name not in listed
+    )
+    steps += [
+        Step(
+            f"{stray.stem} is installed, but is not one of this host's jobs: "
+            f"launchctl bootout {domain}/{stray.stem}, then remove {machine.show(stray)}"
+        )
+        for stray in strays
+    ]
+    return steps
+
+
+def plan_jobs(desired: Desired, machine: Machine) -> list[Step]:
+    plan = plan_units if machine.system == "linux" else plan_agents
+    try:
+        return plan(desired, machine)
+    except (OSError, subprocess.CalledProcessError) as error:
+        # No systemd, or no user manager to talk to (a container, an ssh
+        # session without lingering).
+        return [Step(f"this host's jobs can't be checked: {reason(error)}")]
+
+
+def jobs(machine: Machine, desired: Desired, *, dry_run: bool = False) -> bool:
+    steps = plan_jobs(desired, machine)
+    if not steps:
+        print(f"{MARKS['pass']} {running(desired)}")
+    return take(steps, dry_run=dry_run)
+
+
+def running(desired: Desired) -> str:
+    names = [*desired.units, *(plist.stem for plist in desired.plists)]
+    return f"{len(names)} jobs enabled: {', '.join(names)}"
+
+
+# --- Doctor ---------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Result:
+    level: str  # a key of MARKS
+    text: str
+
+
+def ok(text: str) -> Result:
+    return Result("pass", text)
+
+
+def bad(text: str) -> Result:
+    return Result("fail", text)
+
+
+def optional(text: str) -> Result:
+    return Result("warn", f"{text} {paint('0;36', '(optional)')}")
+
+
+def verdict(passed: object, good: str, poor: str, *, required: bool = True) -> Result:
+    if passed:
+        return ok(good)
+    return bad(poor) if required else optional(poor)
+
+
+def quiet(*command: str | Path) -> subprocess.CompletedProcess[str]:
+    """Run a command for its status and output. One that isn't installed has failed."""
+    try:
+        return subprocess.run(command, check=False, capture_output=True, text=True)
+    except FileNotFoundError:
+        return subprocess.CompletedProcess(command, 127, "", f"{command[0]}: not found")
+
+
+def said(process: subprocess.CompletedProcess[str]) -> str:
+    """What a command printed, without the colour codes lib/log.sh always adds."""
+    return re.sub(r"\x1b\[[0-9;]*m", "", process.stdout + process.stderr).strip()
+
+
+def last_line(process: subprocess.CompletedProcess[str]) -> str:
+    lines = said(process).splitlines()
+    return lines[-1] if lines else f"exit {process.returncode}"
+
+
+def outstanding(steps: Sequence[Step], fix: str) -> Iterator[Result]:
+    for step in steps:
+        yield bad(f"{step.summary} --- run '{fix}'" if step.run else step.summary)
+
+
+def check_shell(machine: Machine) -> Iterator[Result]:
+    shell = os.environ.get("SHELL", "")
+    if shell.endswith("zsh"):
+        yield ok("zsh is login shell")
         return
-    fi
-
-    if ! command_exists zsh; then
-        check_fail "zsh not installed"
+    zsh = shutil.which("zsh")
+    if not zsh:
+        yield bad("zsh not installed")
         return
-    fi
-
-    local zsh_path
-    zsh_path=$(command -v zsh)
-
     # An exec stanza in a login rc bridges to zsh when chsh isn't an option
     # (typical on LDAP-managed accounts where the user isn't in /etc/passwd).
-    local rc
-    for rc in "$HOME/.profile" "$HOME/.bash_profile" "$HOME/.bash_login"; do
-        if [[ -f "$rc" ]] && grep -qE "exec[[:space:]]+.*zsh" "$rc"; then
-            check_warn "login shell is $SHELL but $(basename "$rc") execs zsh"
+    for name in (".profile", ".bash_profile", ".bash_login"):
+        rc = machine.home / name
+        if rc.is_file() and re.search(r"exec\s+.*zsh", rc.read_text()):
+            yield optional(f"login shell is {shell} but {name} execs zsh")
             return
-        fi
-    done
+    # An account present via NSS but absent from /etc/passwd is LDAP/SSSD's,
+    # where chsh fails with 'user does not exist'.
+    user = os.environ.get("USER", "")
+    in_ldap = (
+        quiet("getent", "-s", "files", "passwd", user).returncode != 0
+        and quiet("getent", "passwd", user).returncode == 0
+    )
+    fix = f"Run: chsh -s {zsh}"
+    if in_ldap:
+        fix = (
+            "Account is in LDAP/NSS (not /etc/passwd) --- chsh will fail locally.\n"
+            "Append to ~/.profile:\n\n"
+            "  case $- in\n"
+            f'    *i*) [ -x {zsh} ] && [ -z "$ZSH_VERSION" ] && exec {zsh} -l ;;\n'
+            "  esac\n\n"
+            "Or ask sysadmin to set loginShell in LDAP."
+        )
+    yield bad(f"zsh installed at {zsh} but login shell is {shell}\n{fix}")
 
-    check_fail "zsh installed at $zsh_path but login shell is $SHELL"
 
-    # Detect LDAP/SSSD account: present via NSS but absent from /etc/passwd.
-    # In that case chsh fails with 'user does not exist' --- suggest the
-    # exec workaround instead.
-    if command_exists getent &&
-        ! getent -s files passwd "$USER" >/dev/null 2>&1 &&
-        getent passwd "$USER" >/dev/null 2>&1; then
-        cat <<EOF
-    Account is in LDAP/NSS (not /etc/passwd) --- chsh will fail locally.
-    Append to ~/.profile:
+def check_core(machine: Machine, _desired: Desired) -> Iterator[Result]:
+    yield from check_shell(machine)
+    if machine.system == "macos":
+        brew = quiet("brew", "--prefix")
+        installed = f"Homebrew installed at {brew.stdout.strip()}"
+        yield verdict(brew.returncode == 0, installed, "Homebrew not installed")
+    for tool in ("mise", "git", "zoxide"):
+        yield verdict(shutil.which(tool), f"{tool} installed", f"{tool} not installed")
 
-      case \$- in
-        *i*) [ -x $zsh_path ] && [ -z "\$ZSH_VERSION" ] && exec $zsh_path -l ;;
-      esac
 
-    Or ask sysadmin to set loginShell in LDAP.
-EOF
-    else
-        echo "    Run: chsh -s $zsh_path"
-    fi
-}
+def check_links(machine: Machine, desired: Desired) -> Iterator[Result]:
+    steps = plan_links(desired, machine) + plan_merges(desired, machine)
+    if not steps:
+        yield ok(in_place(desired))
+    yield from outstanding(steps, "dotfiles link")
 
-check_core() {
-    section "Checking core requirements..."
 
-    check_shell
+def check_rex(machine: Machine) -> Iterator[Result]:
+    # On Linux the Rex server runs from bin/rex-install's binary, which nothing
+    # updates automatically, and a running server keeps its old binary until
+    # restarted. Skipped where rex-install never ran.
+    rex = machine.home / ".local/bin/rex"
+    if machine.system != "linux" or not os.access(rex, os.X_OK):
+        return
+    check = quiet(machine.checkout / "bin/rex-install", "--check")
+    if check.returncode:
+        yield bad(f"rex: {last_line(check)}")
+        return
+    installed = json.loads(quiet(rex, "version", "--json").stdout)["rex_version"]
+    status = quiet(rex, "server", "status", "--json", "--autostart=false")
+    if status.returncode:
+        yield ok(f"rex {installed} (server not running)")
+    elif (serving := json.loads(status.stdout)["rex_version"]) == installed:
+        yield ok(f"rex {installed} (server running it)")
+    else:
+        yield bad(
+            f"rex server runs {serving}, {installed} is installed --- systemctl --user restart rex"
+        )
 
-    # Homebrew (macOS only)
-    if [[ "$OSTYPE" == darwin* ]]; then
-        if command_exists brew; then
-            local brew_prefix
-            brew_prefix=$(brew --prefix)
-            check_pass "Homebrew installed at $brew_prefix"
-        else
-            check_fail "Homebrew not installed"
-        fi
-    fi
 
-    # mise
-    if command_exists mise; then
-        check_pass "mise installed"
-    else
-        check_fail "mise not installed"
-    fi
-
-    # git
-    if command_exists git; then
-        check_pass "git installed"
-    else
-        check_fail "git not installed"
-    fi
-
-    # zoxide
-    if command_exists zoxide; then
-        check_pass "zoxide installed"
-    else
-        check_fail "zoxide not installed"
-    fi
-}
-
-check_symlinks() {
-    section "Checking symlinks..."
-
-    # Verify exactly what create_symlinks.sh installs: everything comes
-    # from lib/symlink-manifest.sh, so the two can't drift.
-    local entries=("${SYMLINK_MANIFEST[@]}" "${SYMLINK_MANIFEST_WITH_BACKUP[@]}")
-    local entry
-
-    for entry in "${entries[@]}"; do
-        local expected target pretty
-        expected=$(manifest_source "$entry")
-        target=$(manifest_target "$entry")
-        pretty="${target/#$HOME/\~}"
-
-        if [[ -L "$target" ]]; then
-            local actual
-            actual=$(readlink "$target")
-            if [[ "$actual" == "$expected" ]]; then
-                check_pass "$pretty → ${entry%%:*}"
-            else
-                check_fail "$pretty points to $actual (expected $expected)"
-            fi
-        elif [[ -e "$target" ]]; then
-            check_fail "$pretty exists but is not a symlink"
-        else
-            check_fail "$pretty missing"
-        fi
-    done
-
-    for entry in "${JSON_MERGE_MANIFEST[@]}"; do
-        local source_path target pretty
-        source_path=$(manifest_source "$entry")
-        target=$(manifest_target "$entry")
-        pretty="${target/#$HOME/\~}"
-
-        if [[ ! -f "$target" || -L "$target" ]]; then
-            check_fail "$pretty missing (or still a symlink) --- run create_symlinks.sh"
-        elif [[ "$(settings_merge "$source_path" "$target" | jq -S .)" == "$(jq -S . "$target")" ]]; then
-            check_pass "$pretty has ${entry%%:*}'s settings"
-        else
-            check_fail "$pretty differs from ${entry%%:*} --- run create_symlinks.sh"
-        fi
-    done
-}
-
-check_tools() {
-    section "Checking tools..."
-
-    local optional_tools=(mu mbsync msmtp rclone fzf mosh)
-
+def check_tools(machine: Machine, _desired: Desired) -> Iterator[Result]:
+    scripts = machine.checkout / "bin"
     # mise installs mitos, but the grammars mitos/languages.toml adds are built
     # locally, and a language without one opens unhighlighted.
-    local mitos_status
-    if mitos_status=$("$DOTFILES_DIR/bin/mitos-grammars" --check 2>&1); then
-        check_pass "mitos custom grammars built"
-    else
-        check_fail "$mitos_status"
-    fi
+    grammars = quiet(scripts / "mitos-grammars", "--check")
+    built = "mitos custom grammars built"
+    yield verdict(grammars.returncode == 0, built, said(grammars))
+    # helix, the wiz engine and wiz-tui are built from source by their bin/
+    # scripts, not installed by mise, so being on PATH proves nothing: each
+    # must be the build its script would make, with nothing shadowing it.
+    builds = {
+        "helix": ("helix-build", "helix (source build at the pinned rev)"),
+        "wiz": ("wiz-build", "wiz and wiz-tui (source builds of main)"),
+    }
+    for name, (script, built) in builds.items():
+        check = quiet(scripts / script, "--check")
+        yield verdict(check.returncode == 0, built, f"{name}: {last_line(check)}")
+    # A vault missing from the registry silently drops out of wiz's commands
+    # and of the wiz-due scheduler.
+    for vault in VAULTS.get(machine.host, DEFAULT_VAULTS):
+        path = quiet("wiz", "path", vault)
+        clone = path.stdout.strip()
+        yield verdict(
+            path.returncode == 0 and Path(clone, "mdbase.yaml").is_file(),
+            f"wiz vault {vault} registered ({clone})",
+            f"wiz vault {vault} not registered --- wiz vaults -add <its clone>",
+        )
+    for tool in OPTIONAL_TOOLS:
+        yield verdict(shutil.which(tool), tool, f"{tool} not installed", required=False)
+    yield from check_rex(machine)
 
-    # helix is built from source by bin/helix-build, not installed by mise, so
-    # `hx` merely being on PATH proves nothing: it must be the pinned build,
-    # and nothing earlier on PATH may shadow it.
-    local helix_status
-    if helix_status=$("$DOTFILES_DIR/bin/helix-build" --check 2>&1); then
-        check_pass "helix (source build at the pinned rev)"
-    else
-        check_fail "helix: $(tail -1 <<<"$helix_status")"
-    fi
 
-    # Likewise the wiz engine and wiz-tui, built by bin/wiz-build from their
-    # mains. watson knows only the lx vault, whose automation it runs.
-    local wiz_status vaults=(anu ben hdr lx queritas)
-    [[ "$(hostname -s)" == watson ]] && vaults=(lx)
-    if wiz_status=$("$DOTFILES_DIR/bin/wiz-build" --check 2>&1); then
-        check_pass "wiz and wiz-tui (source builds of main)"
-    else
-        check_fail "wiz: $(tail -1 <<<"$wiz_status")"
-    fi
-    # The registry is how wiz's commands and the wiz-due scheduler find the
-    # vaults; one missing here silently drops out of both.
-    local vault dir
-    for vault in "${vaults[@]}"; do
-        if dir=$(wiz path "$vault" 2>/dev/null) && [[ -f "$dir/mdbase.yaml" ]]; then
-            check_pass "wiz vault $vault registered ($dir)"
-        else
-            check_fail "wiz vault $vault not registered --- wiz vaults -add <its clone>"
-        fi
-    done
-
-    for tool in "${optional_tools[@]}"; do
-        if command_exists "$tool"; then
-            check_pass "$tool"
-        else
-            check_warn "$tool not installed"
-        fi
-    done
-
-    check_rex
-}
-
-# On Linux the Rex server runs from bin/rex-install's binary, which nothing
-# updates automatically, and a running server keeps its old binary until
-# restarted. Skipped where rex-install never ran.
-check_rex() {
-    local rex="$HOME/.local/bin/rex"
-    [[ "$(uname -s)" == Linux && -x "$rex" ]] || return 0
-    local rex_status installed running
-    if ! rex_status=$("$DOTFILES_DIR/bin/rex-install" --check 2>&1); then
-        check_fail "rex: $(tail -1 <<<"$rex_status")"
-        return
-    fi
-    installed=$("$rex" version --json | jq -r .rex_version)
-    if ! running=$("$rex" server status --json --autostart=false 2>/dev/null | jq -r .rex_version); then
-        check_pass "rex $installed (server not running)"
-    elif [[ "$running" == "$installed" ]]; then
-        check_pass "rex $installed (server running it)"
-    else
-        check_fail "rex server runs $running, $installed is installed --- systemctl --user restart rex"
-    fi
-}
-
-check_script_deps() {
-    section "Checking script dependencies..."
-
-    # Hard requirements of bin/ scripts: jq (sync-agent-config),
-    # uv (mail utils and the python scripts), ast-grep (the preferred
-    # code-search tool per claude/CLAUDE.md). Fall back to 'mise which'
-    # so mise-managed tools resolve even when the parent shell hasn't
-    # activated mise.
-    local tool
-    for tool in jq uv ast-grep; do
-        if command_exists "$tool" || { command_exists mise && mise which "$tool" &>/dev/null; }; then
-            check_pass "$tool"
-        else
-            check_fail "$tool not installed"
-        fi
-    done
-
-    # agent-browser is the browser-automation CLI claude/CLAUDE.md prescribes
-    if command_exists agent-browser; then
-        check_pass "agent-browser"
-    else
-        check_warn "agent-browser not installed"
-    fi
-}
-
-check_mise_tools() {
-    section "Checking mise-managed tools..."
-
-    if ! command_exists mise; then
-        check_fail "mise not available, skipping tool check"
-        return
-    fi
-
-    local tools
-    tools=$(mise list --current 2>/dev/null | awk '{print $1}' | sort -u || echo "")
-
-    if [[ -z "$tools" ]]; then
-        check_warn "no mise tools installed (run 'mise install')"
-    else
-        for tool in $tools; do
-            check_pass "$tool"
-        done
-    fi
-}
-
-# The untracked mise env is the one part of a machine's setup the repo can't
-# supply. bin/oncall pages with these two, and a page it can't send is only
-# logged. By name: no value reaches this shell.
-check_secrets() {
-    section "Checking secrets..."
-
-    local name
-    for name in PUSHOVER_TOKEN PUSHOVER_USER_KEY; do
-        if mise --cd "$HOME" env --json 2>/dev/null | jq -e --arg name "$name" 'has($name)' >/dev/null; then
-            check_pass "$name set"
-        else
-            check_fail "$name not in the mise env (~/.config/mise/config.local.toml) --- job failures can't page"
-        fi
-    done
-}
-
-check_directories() {
-    section "Checking directories..."
-
-    local dirs=(
-        "$HOME/.config/mise"
-        "$HOME/.claude"
-        "$HOME/.codex"
+def check_script_deps(_machine: Machine, _desired: Desired) -> Iterator[Result]:
+    # Hard requirements of bin/ scripts: jq (sync-agent-config), uv (every
+    # Python script, this one included) and ast-grep (the code-search tool
+    # claude/CLAUDE.md prescribes). `mise which` finds a mise-managed tool
+    # even when the calling shell hasn't activated mise.
+    for tool in ("jq", "uv", "ast-grep"):
+        found = shutil.which(tool) or quiet("mise", "which", tool).returncode == 0
+        yield verdict(found, tool, f"{tool} not installed")
+    # the browser-automation CLI claude/CLAUDE.md prescribes
+    browser = "agent-browser"
+    yield verdict(
+        shutil.which(browser), browser, f"{browser} not installed", required=False
     )
 
-    local optional_dirs=(
-        "$HOME/Maildir"
-        "$HOME/.config/neomutt"
-        "$HOME/.config/ghostty"
+
+def check_mise_tools(machine: Machine, _desired: Desired) -> Iterator[Result]:
+    # From $HOME, so only the global config is in scope.
+    listing = quiet(
+        "mise", "--cd", str(machine.home), "ls", "--current", "--missing", "--json"
     )
-
-    for dir in "${dirs[@]}"; do
-        if [[ -d "$dir" ]]; then
-            check_pass "$(basename "$dir")/"
-        else
-            check_fail "$(basename "$dir")/ missing"
-        fi
-    done
-
-    for dir in "${optional_dirs[@]}"; do
-        if [[ -d "$dir" ]]; then
-            check_pass "$(basename "$dir")/"
-        else
-            check_warn "$(basename "$dir")/ missing"
-        fi
-    done
-}
-
-# One tracked plist: installed, identical to the tracked copy, loaded, and not
-# broken.
-check_launchd_job() {
-    local plist="$1" label installed job
-    label=$(basename "$plist" .plist)
-    installed="$HOME/Library/LaunchAgents/$label.plist"
-    if [[ ! -f "$installed" ]]; then
-        check_fail "$label not installed --- run 'dotfiles jobs'"
+    if listing.returncode:
+        yield bad(f"mise can't list its tools: {last_line(listing)}")
         return
-    fi
-    if ! cmp -s "$plist" "$installed"; then
-        check_fail "$label installed copy differs from ${plist#"$DOTFILES_DIR"/} --- run 'dotfiles jobs'"
-        return
-    fi
-    if ! launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1; then
-        check_fail "$label not loaded --- run 'dotfiles jobs'"
-        return
-    fi
-    # Broken is launchd-run's verdict, not launchd's last exit code, which is
-    # non-zero after any blip the wrapper deliberately ignores (a sleep, a
-    # single failure). The wrapper's marker exists from the page until the
+    missing = json.loads(listing.stdout)
+    if not missing:
+        yield ok("every tool in the global mise config is installed")
+    for tool, versions in missing.items():
+        wanted = ", ".join(version["version"] for version in versions)
+        yield bad(f"{tool} {wanted} not installed --- run 'mise install'")
+
+
+def check_secrets(machine: Machine, _desired: Desired) -> Iterator[Result]:
+    # The untracked mise env is the one part of a machine's setup the repo
+    # can't supply. Only the names are looked at.
+    env = quiet("mise", "--cd", str(machine.home), "env", "--json")
+    names = json.loads(env.stdout).keys() if env.returncode == 0 else ()
+    where = "the mise env (~/.config/mise/config.local.toml)"
+    for name in PAGING_SECRETS:
+        missing = f"{name} not in {where} --- job failures can't page"
+        yield verdict(name in names, f"{name} set", missing)
+
+
+def check_directories(machine: Machine, _desired: Desired) -> Iterator[Result]:
+    required = {".config/mise": True, ".claude": True, ".codex": True}
+    wanted = {"Maildir": False, ".config/neomutt": False, ".config/ghostty": False}
+    for name, needed in (required | wanted).items():
+        present = (machine.home / name).is_dir()
+        yield verdict(present, f"~/{name}/", f"~/{name}/ missing", required=needed)
+
+
+def check_jobs(machine: Machine, desired: Desired) -> Iterator[Result]:
+    steps = plan_jobs(desired, machine)
+    if not steps:
+        yield ok(running(desired))
+    yield from outstanding(steps, "dotfiles jobs")
+    # A broken launchd job is launchd-run's verdict, not launchd's last exit
+    # code, which is non-zero after any blip the wrapper deliberately ignores
+    # (a sleep, a single failure). Its marker exists from the page until the
     # next success.
-    job=$(plutil -extract ProgramArguments.1 raw "$plist")
-    if [[ -f "${XDG_STATE_HOME:-$HOME/.local/state}/launchd-run/$job.failed" ]]; then
-        check_fail "$label failing, paged (see ~/Library/Logs/$job.log)"
-    else
-        check_pass "$label loaded"
-    fi
-}
+    for plist in desired.plists:
+        job = plistlib.loads(plist.read_bytes())["ProgramArguments"][1]
+        if (machine.state.parent / "launchd-run" / f"{job}.failed").is_file():
+            yield bad(f"{plist.stem} failing, paged (see ~/Library/Logs/{job}.log)")
 
-# HOST_JOBS (lib/symlink-manifest.sh) against what this host runs, both ways.
-# `dotfiles jobs` starts a listed job that is missing; one that runs here
-# unlisted is only reported, with the command that stops it.
-check_jobs() {
-    section "Checking jobs..."
 
-    local job listed=" ${HOST_JOBS[*]-} "
-    if [[ "$(uname -s)" == Darwin ]]; then
-        for job in ${HOST_JOBS[@]+"${HOST_JOBS[@]}"}; do
-            check_launchd_job "$DOTFILES_DIR/$job"
-        done
-        local stray label
-        for stray in "$HOME"/Library/LaunchAgents/com.benswift.*.plist "$HOME"/Library/LaunchAgents/com.xwmx.*.plist; do
-            [[ -f "$stray" ]] || continue
-            label=$(basename "$stray" .plist)
-            [[ "$listed" == *"/$label.plist "* ]] ||
-                check_fail "$label installed, but not one of this host's jobs (launchctl bootout gui/$(id -u)/$label, then remove $stray)"
-        done
-        return 0
-    fi
-
-    for job in ${HOST_JOBS[@]+"${HOST_JOBS[@]}"}; do
-        if systemctl --user is-enabled --quiet "$job" 2>/dev/null; then
-            check_pass "$job enabled"
-        else
-            check_fail "$job not enabled --- run 'dotfiles jobs'"
-        fi
-    done
-    # Of the units the manifest links, leaving out templates and drop-ins.
-    local entry unit
-    for entry in "${SYMLINK_MANIFEST[@]}"; do
-        unit="${entry##*/}"
-        [[ "$entry" == *:\~/.config/systemd/user/"$unit" && "$unit" != *@* ]] || continue
-        [[ "$listed" == *" $unit "* ]] && continue
-        [[ "$(systemctl --user is-enabled "$unit" 2>/dev/null)" == enabled ]] &&
-            check_fail "$unit enabled, but not one of this host's jobs (systemctl --user disable --now $unit)"
-    done
-    return 0
-}
-
-check_skill_yaml() {
-    if "$DOTFILES_DIR/bin/check-skill-yaml" "$1" >/dev/null 2>&1; then
-        check_pass "skill front matter parses"
-    else
-        check_fail "skill front matter has YAML errors (run check-skill-yaml $1)"
-    fi
-}
-
-check_agent_config() {
-    section "Checking AI agent configuration..."
-
-    local ben_skills="$HOME/.claude/plugins/marketplaces/ben/skills"
-
-    if command_exists claude; then
-        check_pass "claude installed"
-    else
-        check_fail "claude not installed"
-    fi
-
-    if [[ -d "$ben_skills" ]]; then
-        check_pass "ben marketplace skills cloned"
-        check_skill_yaml "$ben_skills"
-    else
-        check_fail "ben marketplace skills missing"
-    fi
-
-    if [[ -f "$HOME/.agents/skills/agent-browser/SKILL.md" ]]; then
-        check_pass "agent-browser skill installed for Codex"
-    else
-        check_warn "agent-browser skill not installed in ~/.agents"
-    fi
-
-    if command_exists claude && command_exists jq; then
-        local plugins
-        if plugins=$(claude plugin list --json 2>/dev/null) &&
-            jq -e '.[] | select(.id == "ben@ben" and .enabled == true)' >/dev/null <<<"$plugins"; then
-            check_pass "ben@ben Claude plugin enabled"
-        else
-            check_fail "ben@ben Claude plugin not enabled"
-        fi
-    else
-        check_warn "claude or jq unavailable, skipping plugin status"
-    fi
-}
-
-# The private overlay (lib/private.sh): its own checks, or a note that this
-# machine runs without it.
-check_private() {
-    section "Checking private overlay..."
-    if [[ ! -d "$PRIVATE_DIR/.git" ]]; then
-        check_warn "no overlay at $PRIVATE_DIR --- 'dotfiles update' clones it once this machine's ssh key can read $PRIVATE_REPO"
+def check_overlay(machine: Machine, _desired: Desired) -> Iterator[Result]:
+    if not (machine.overlay / ".git").is_dir():
+        yield optional(
+            f"no overlay at {machine.overlay} --- 'dotfiles update' clones it once "
+            f"this machine's ssh key can read {OVERLAY_REPO}"
+        )
         return
-    fi
-    check_pass "overlay at $PRIVATE_DIR"
-    if [[ -f "$PRIVATE_DIR/lib/doctor.sh" ]]; then
-        # shellcheck disable=SC1091  # the private overlay's, absent in public CI
-        source "$PRIVATE_DIR/lib/doctor.sh"
-        private_doctor
-    fi
-}
+    yield ok(f"overlay at {machine.overlay}")
+    doctor = machine.overlay / "doctor"
+    if not os.access(doctor, os.X_OK):
+        return
+    report = quiet(doctor)
+    for line in report.stdout.splitlines():
+        level, _tab, text = line.partition("\t")
+        if level == "warn" and text:
+            yield optional(text)
+        elif level in MARKS and text:
+            yield Result(level, text)
+        else:
+            yield bad(f"private/doctor printed something else: {line}")
+    if report.returncode:
+        failure = f"exit {report.returncode}: {report.stderr.strip()}"
+        yield bad(f"private/doctor failed ({failure})")
 
-doctor() {
-    echo ""
-    echo "╔═══════════════════════════════════════╗"
-    echo "║         Dotfiles Doctor               ║"
-    echo "╚═══════════════════════════════════════╝"
 
-    check_core
-    check_symlinks
-    check_tools
-    check_script_deps
-    check_mise_tools
-    check_secrets
-    check_directories
-    check_jobs
-    check_private
-    check_agent_config
+def check_agents(machine: Machine, _desired: Desired) -> Iterator[Result]:
+    yield verdict(shutil.which("claude"), "claude installed", "claude not installed")
+    skills = machine.home / ".claude/plugins/marketplaces/ben/skills"
+    if skills.is_dir():
+        yield ok("ben marketplace skills cloned")
+        parses = quiet(machine.checkout / "bin/check-skill-yaml", str(skills))
+        yield verdict(
+            parses.returncode == 0,
+            "skill front matter parses",
+            f"skill front matter has YAML errors (run check-skill-yaml {skills})",
+        )
+    else:
+        yield bad("ben marketplace skills missing")
+    yield verdict(
+        (machine.home / ".agents/skills/agent-browser/SKILL.md").is_file(),
+        "agent-browser skill installed for Codex",
+        "agent-browser skill not installed in ~/.agents",
+        required=False,
+    )
+    plugins = quiet("claude", "plugin", "list", "--json")
+    enabled = plugins.returncode == 0 and any(
+        plugin["id"] == "ben@ben" and plugin["enabled"] is True
+        for plugin in json.loads(plugins.stdout)
+    )
+    plugin = "ben@ben Claude plugin"
+    yield verdict(enabled, f"{plugin} enabled", f"{plugin} not enabled")
 
-    echo ""
-    section "Summary"
-    echo -e "  ${GREEN}$pass passed${NC}, ${RED}$fail failed${NC}, ${YELLOW}$warn warnings${NC}"
-    echo ""
 
-    if [[ $fail -gt 0 ]]; then
-        echo "Run '$DOTFILES_DIR/create_symlinks.sh' to fix symlinks"
-        echo "Run '$DOTFILES_DIR/install.sh' for full setup"
-        return 1
-    fi
-}
+Check = Callable[[Machine, Desired], Iterator[Result]]
+CHECKS: tuple[tuple[str, Check], ...] = (
+    ("core requirements", check_core),
+    ("links and merged settings", check_links),
+    ("tools", check_tools),
+    ("script dependencies", check_script_deps),
+    ("mise-managed tools", check_mise_tools),
+    ("secrets", check_secrets),
+    ("directories", check_directories),
+    ("jobs", check_jobs),
+    ("private overlay", check_overlay),
+    ("AI agent configuration", check_agents),
+)
 
-# Install one HOST_JOBS plist and load it, unless the installed copy is this
-# one and already loaded: reloading stops a run in progress.
-install_launchd_job() {
-    local plist="$1" label installed domain
-    label=$(basename "$plist" .plist)
-    installed="$HOME/Library/LaunchAgents/$label.plist"
-    domain="gui/$(id -u)"
-    if cmp -s "$plist" "$installed" && launchctl print "$domain/$label" &>/dev/null; then
-        return 0
-    fi
-    mkdir -p "$(dirname "$installed")" && cp "$plist" "$installed" || return 1
-    launchctl bootout "$domain/$label" 2>/dev/null || true
-    launchctl bootstrap "$domain" "$installed" && echo "Loaded $label"
-}
 
-# Make this host run the jobs HOST_JOBS (lib/symlink-manifest.sh) lists, and
-# pick up any job definition a pull changed. An enabled unit is left as it is,
-# running or not: some (portal-headless) are stopped on purpose.
-sync_jobs() {
-    local job failed=0
-    if [[ "$(uname -s)" == Darwin ]]; then
-        for job in ${HOST_JOBS[@]+"${HOST_JOBS[@]}"}; do
-            install_launchd_job "$DOTFILES_DIR/$job" || failed=1
-        done
-        return "$failed"
-    fi
-    # Units are links into the repo, so the manager holds the old definition
-    # of one a pull just changed until it reloads.
-    systemctl --user daemon-reload || return 1
-    for job in ${HOST_JOBS[@]+"${HOST_JOBS[@]}"}; do
-        systemctl --user is-enabled --quiet "$job" 2>/dev/null && continue
-        systemctl --user enable --now "$job" && echo "Enabled $job" || failed=1
-    done
-    return "$failed"
-}
+def guarded(check: Check, machine: Machine, desired: Desired) -> Iterator[Result]:
+    """A check's results, with a check that breaks reported as one more failure.
 
-update() {
-    echo "Updating dotfiles..."
+    Doctor is for a machine where things are missing or malformed, so one
+    check tripping over that must not stop the rest.
+    """
+    try:
+        yield from check(machine, desired)
+    except (OSError, subprocess.CalledProcessError, ValueError, LookupError) as error:
+        yield bad(f"this check broke: {type(error).__name__}: {error}")
 
+
+def doctor(machine: Machine, desired: Desired) -> int:
+    counts: Counter[str] = Counter()
+    for title, check in CHECKS:
+        print(f"\n{paint('0;36', f'Checking {title}...')}")
+        for result in guarded(check, machine, desired):
+            print(f"  {MARKS[result.level]} " + result.text.replace("\n", "\n    "))
+            counts[result.level] += 1
+    print(
+        f"\n{paint('0;32', f'{counts["pass"]} passed')}, "
+        f"{paint('0;31', f'{counts["fail"]} failed')}, "
+        f"{paint('1;33', f'{counts["warn"]} warnings')}"
+    )
+    return 1 if counts["fail"] else 0
+
+
+# --- Update and apply -----------------------------------------------------
+
+
+def stash_ref(repo: Path) -> str:
+    return quiet(
+        "git", "-C", str(repo), "rev-parse", "-q", "--verify", "refs/stash"
+    ).stdout
+
+
+def pull(repo: Path) -> None:
     # --autostash so a dirty working tree doesn't block the pull: git shelves
-    # the changes, rebases, then restores them. The one case worth bailing on
-    # is a restore that conflicts --- and git reports that as a *warning* and
-    # still exits 0, leaving the tree conflicted. It does keep the stash entry
-    # in that case (and drops it on success), so the stash ref moving is the
-    # honest signal, not the exit status.
-    local stash_before stash_after
-    stash_before="$(git -C "$DOTFILES_DIR" rev-parse -q --verify refs/stash || true)"
-    if ! git -C "$DOTFILES_DIR" pull --rebase --autostash; then
-        echo "Pull failed --- sort out the repo state, then re-run." >&2
-        return 1
-    fi
-    stash_after="$(git -C "$DOTFILES_DIR" rev-parse -q --verify refs/stash || true)"
-    if [[ "$stash_after" != "$stash_before" ]]; then
-        echo "Autostash couldn't be restored cleanly --- your changes are safe in stash@{0}." >&2
-        echo "Resolve the conflicts (git stash pop / git stash drop), then re-run 'dotfiles update'." >&2
-        return 1
-    fi
+    # the changes, rebases, then restores them. The one case worth stopping on
+    # is a restore that conflicts, which git reports as a warning while still
+    # exiting 0, leaving the tree conflicted. It keeps the stash entry in that
+    # case (and drops it on success), so the stash ref moving is the signal.
+    before = stash_ref(repo)
+    pulled = subprocess.run(
+        ["git", "-C", repo, "pull", "--rebase", "--autostash"], check=False
+    )
+    if pulled.returncode:
+        sys.exit("Pull failed --- sort out the repo state, then re-run.")
+    if stash_ref(repo) != before:
+        sys.exit(
+            "Autostash couldn't be restored cleanly --- your changes are safe in stash@{0}.\n"
+            "Resolve the conflicts (git stash pop / git stash drop), then re-run 'dotfiles update'."
+        )
 
-    # Before the symlinks, so they pick up the overlay's manifest.
-    private_sync
-    "$DOTFILES_DIR/create_symlinks.sh"
-    # Install whatever the pull just changed in mise/config.toml, before the
-    # steps below run scripts written against the new versions. A pin that
-    # moved is the case that matters: restic's reads and writes a shared
-    # backup repo, and lumis's CLI is what bin/lumis-parsers drives. A tool on
-    # "latest" that is already installed is left alone --- upgrading those is
-    # `mise upgrade`'s job. From $HOME, so only the global config is in scope
-    # and not a mise.toml in whatever directory this was run from.
-    mise --cd "$HOME" install --yes
-    # A no-op unless a [[grammar]] entry or the mitos pin just moved.
-    "$DOTFILES_DIR/bin/mitos-grammars" ||
-        echo "mitos grammar build failed --- run 'mitos-grammars'"
-    # A no-op unless the pull just moved helix/pinned-rev; only then does this
-    # pay for a compile.
-    "$DOTFILES_DIR/bin/helix-build" ||
-        echo "helix build failed --- hx is still the previously built binary"
-    "$DOTFILES_DIR/bin/wiz-build" ||
-        echo "wiz build failed --- wiz is still the previously built binary"
-    "$DOTFILES_DIR/bin/sync-agent-config" --update-claude
-    "$DOTFILES_DIR/bin/lumis-parsers" --update || echo "parser sync failed --- yazi previews fall back to bat"
-    private_setup
+
+def sync_overlay(machine: Machine) -> None:
+    """Clone the overlay if this machine can read it, else pull it.
+
+    Never fatal: a machine without access carries on without the overlay.
+    """
+    overlay = machine.overlay
+    if (overlay / ".git").is_dir():
+        pulled = subprocess.run(
+            ["git", "-C", overlay, "pull", "--rebase", "--autostash"], check=False
+        )
+        if pulled.returncode:
+            print(
+                f"private overlay: pull failed --- sort out {overlay} by hand",
+                file=sys.stderr,
+            )
+        return
+    cloned = subprocess.run(
+        ["git", "clone", "--quiet", OVERLAY_REPO, overlay],
+        check=False,
+        stderr=subprocess.DEVNULL,
+        env={**os.environ, "GIT_SSH_COMMAND": "ssh -o BatchMode=yes"},
+    )
+    if cloned.returncode:
+        print(
+            f"private overlay: {OVERLAY_REPO} isn't readable from this machine --- skipped",
+            file=sys.stderr,
+        )
+    else:
+        print(f"private overlay: cloned into {overlay}")
+
+
+def update(machine: Machine) -> NoReturn:
+    print("Updating dotfiles...")
+    pull(machine.checkout)
+    sync_overlay(machine)
+    # As a new process: the pull may have changed this script and the manifest.
+    sys.stdout.flush()
+    script = machine.checkout / "bin/dotfiles"
+    os.execv(script, [script, "apply"])
+
+
+def attempt(command: Sequence[str | Path], otherwise: str) -> None:
+    if subprocess.run(command, check=False).returncode:
+        print(otherwise)
+
+
+def apply(machine: Machine) -> int:
+    desired = resolve(manifests(machine), machine)
+    scripts = machine.checkout / "bin"
+    done = link(machine, desired)
+    # Install whatever a pull changed in mise/config.toml, before the steps
+    # below run scripts written against the new versions. A pin that moved is
+    # the case that matters: restic's reads and writes a shared backup repo,
+    # and lumis's CLI is what bin/lumis-parsers drives. A tool on "latest" that
+    # is already installed is left alone --- upgrading those is `mise
+    # upgrade`'s job. From $HOME, so only the global config is in scope and not
+    # a mise.toml in whatever directory this was run from.
+    subprocess.run(["mise", "--cd", machine.home, "install", "--yes"], check=True)
+    # Each build is a no-op unless its input moved: a [[grammar]] entry or the
+    # mitos pin, helix/pinned-rev, the wiz engine's main.
+    attempt(
+        [scripts / "mitos-grammars"],
+        "mitos grammar build failed --- run 'mitos-grammars'",
+    )
+    attempt(
+        [scripts / "helix-build"],
+        "helix build failed --- hx is still the previously built binary",
+    )
+    attempt(
+        [scripts / "wiz-build"],
+        "wiz build failed --- wiz is still the previously built binary",
+    )
+    subprocess.run([scripts / "sync-agent-config", "--update-claude"], check=True)
+    attempt(
+        [scripts / "lumis-parsers", "--update"],
+        "parser sync failed --- yazi previews fall back to bat",
+    )
+    if os.access(machine.overlay / "setup", os.X_OK):
+        attempt([machine.overlay / "setup"], "private overlay: setup failed")
     # Last, so a job this run enables starts with its tools already installed.
-    sync_jobs || echo "some jobs didn't start --- see above, then run 'dotfiles jobs'"
-    echo "Done!"
-}
+    done &= jobs(machine, desired)
+    print("Done!" if done else "Done, with the steps marked above left to do.")
+    return 0 if done else 1
 
-# What a machine's merged settings files hold beyond the repo's layers: keys
-# only this machine has, and seed keys it has changed. Promote one by editing
-# the repo layer it belongs in.
-settings() {
-    local entry
-    for entry in "${JSON_MERGE_MANIFEST[@]}"; do
-        local source_path target seed
-        source_path=$(manifest_source "$entry")
-        target=$(manifest_target "$entry")
-        seed="${source_path%.json}.seed.json"
-        echo -e "${CYAN}${target/#$HOME/\~}${NC}"
-        if [[ ! -f "$target" ]]; then
-            echo "  missing"
+
+# --- Settings -------------------------------------------------------------
+
+
+def settings(machine: Machine, desired: Desired) -> None:
+    """What each merged settings file holds beyond the repo's layers.
+
+    Keys only this machine has, and seed keys it has changed. Promote one by
+    editing the repo layer it belongs in.
+    """
+    for merge in desired.merges:
+        print(paint("0;36", machine.show(merge.target)))
+        if not merge.target.is_file():
+            print("  missing")
             continue
-        fi
-        jq -r --slurpfile enforced "$source_path" \
-            --slurpfile seed "$([[ -f "$seed" ]] && echo "$seed" || echo /dev/null)" '
-            ($enforced[0] // {}) as $e | ($seed[0] // {}) as $s
-            | to_entries[]
-            | .key as $k
-            | select($k != "$schema" and ($e | has($k) | not))
-            | if ($s | has($k)) then
-                select(.value != $s[$k]) | "  seed changed  \($k) = \(.value | tojson)"
-              else "  machine only  \($k) = \(.value | tojson)" end
-            | .[:160]' "$target"
-    done
-}
+        enforced, seed = layers(merge)
+        for key, value in read_json(merge.target).items():
+            if key == "$schema" or key in enforced:
+                continue
+            held = f"{key} = {json.dumps(value, separators=(',', ':'))}"
+            if key not in seed:
+                print(f"  machine only  {held}"[:160])
+            elif value != seed[key]:
+                print(f"  seed changed  {held}"[:160])
 
-usage() {
-    echo "Usage: dotfiles <command>"
-    echo ""
-    echo "Commands:"
-    echo "  doctor    Check if everything is set up correctly"
-    echo "  update    Pull latest changes and re-run symlinks"
-    echo "  jobs      Enable the jobs this host runs (HOST_JOBS in lib/symlink-manifest.sh)"
-    echo "  settings  Show machine-local changes to merged agent settings"
-    echo "  edit      Open dotfiles in editor"
-    echo "  cd        Print dotfiles directory (use: cd \$(dotfiles cd))"
-    echo ""
-}
 
-# Sourced (by the tests), it only defines the functions above.
-[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
+# --- Command line ---------------------------------------------------------
 
-case "${1:-}" in
-doctor) doctor ;;
-update) update ;;
-jobs) sync_jobs ;;
-settings) settings ;;
-edit) "${EDITOR:-ms}" "$DOTFILES_DIR" ;;
-cd) echo "$DOTFILES_DIR" ;;
-*) usage ;;
-esac
+
+def main() -> int:
+    usage, _, about = (__doc__ or "").partition("\n\n")[2].partition("\n\n")
+    parser = argparse.ArgumentParser(
+        prog="dotfiles",
+        description=about.strip(),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        usage="dotfiles <command>\n\n" + usage,
+    )
+    commands = parser.add_subparsers(dest="command", metavar="<command>")
+    for name in ("update", "apply", "doctor", "settings", "edit", "cd"):
+        commands.add_parser(name)
+    for name in ("link", "jobs"):
+        dry = commands.add_parser(name)
+        dry.add_argument(
+            "-n", "--dry-run", action="store_true", help="say what would change"
+        )
+    args = parser.parse_args()
+    machine = Machine.current()
+    # Off a terminal Python holds its output back, which would put this
+    # tool's lines after those of the commands it runs.
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(line_buffering=True)
+
+    match args.command:
+        case None:
+            parser.print_usage()
+            return 2
+        case "cd":
+            print(machine.checkout)
+            return 0
+        case "edit":
+            editor = shlex.split(os.environ.get("EDITOR", "ms"))
+            os.execvp(editor[0], [*editor, str(machine.checkout)])
+        case "update":
+            update(machine)
+        case "apply":
+            return apply(machine)
+
+    desired = resolve(manifests(machine), machine)
+    match args.command:
+        case "link":
+            return 0 if link(machine, desired, dry_run=args.dry_run) else 1
+        case "jobs":
+            return 0 if jobs(machine, desired, dry_run=args.dry_run) else 1
+        case "doctor":
+            return doctor(machine, desired)
+        case _:
+            settings(machine, desired)
+            return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except ManifestError as error:
+        sys.exit(f"dotfiles: {error}")
+    except subprocess.CalledProcessError as error:
+        sys.exit(
+            f"dotfiles: {shlex.join(map(str, error.cmd))} failed (exit {error.returncode})"
+        )

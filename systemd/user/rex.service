@@ -8,7 +8,7 @@ Documentation=https://www.superlogical.com/rex/docs/linux/remote-access.md
 # `rex server tailscale on` lasts only until the next restart.
 # Needs lingering (`loginctl enable-linger`) so sessions outlive logins.
 # Binary from bin/rex-install; `dotfiles jobs` enables it on the hosts whose
-# HOST_JOBS (lib/symlink-manifest.sh) list it.
+# jobs (manifest.toml) list it.
 # Five failed starts within ten minutes stops the retries and pages via
 # unit-oncall. OOMPolicy=continue: when the kernel OOM-kills a process in a
 # pane, the default (stop) would take down the server and every session too.

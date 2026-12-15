@@ -74,7 +74,7 @@ def test_config_loads_cleanly() -> None:
     assert "malformed" not in report, f"mitos rejected mitos/config.toml:\n{report}"
     config = Path.home() / ".config" / "mitos" / "config.toml"
     assert reported(report, "config") == [str(config)], (
-        f"mitos is not reading ~/.config/mitos --- run create_symlinks.sh:\n{report}"
+        f"mitos is not reading ~/.config/mitos --- run 'dotfiles link':\n{report}"
     )
 
 

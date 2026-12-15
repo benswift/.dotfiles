@@ -94,8 +94,10 @@ clone_dotfiles() {
 
 setup_symlinks() {
     info "Setting up symlinks..."
-    "$DOTFILES_DIR/create_symlinks.sh" ||
-        warn "some links failed --- clear the conflicts above, then rerun create_symlinks.sh"
+    # bin/dotfiles is a uv script, and uv comes from the mise config this very
+    # step links into place, so borrow one for the first run.
+    mise exec uv@latest -- "$DOTFILES_DIR/bin/dotfiles" link ||
+        warn "some links failed --- clear the conflicts above, then run 'dotfiles link'"
 }
 
 install_mise_tools() {
@@ -120,7 +122,8 @@ install_helix() {
     # nightly, so bin/helix-build compiles the commit pinned in
     # helix/pinned-rev. A first run also builds ~300 tree-sitter grammars.
     # --no-test because the integration suite wants the language servers, and
-    # setup_private has not run yet.
+    # the private overlay's setup, which installs one, comes with the first
+    # `dotfiles update`.
     "$DOTFILES_DIR/bin/helix-build" --no-test ||
         warn "helix build failed --- run 'helix-build' once the machine is set up"
 }
@@ -141,20 +144,6 @@ setup_previewers() {
     # through it into bin/ts-cat
     ya pkg install || warn "ya pkg install failed --- yazi previews will use the built-in previewer"
     "$DOTFILES_DIR/bin/lumis-parsers" || warn "parser fetch failed --- ts-cat will fall back to bat"
-}
-
-# The private overlay (lib/private.sh): cloned only if this machine's ssh key
-# can already read it, so a fresh machine bootstraps without GitHub auth and
-# picks it up on a later `dotfiles update`.
-clone_private() {
-    info "Looking for the private overlay..."
-    source "$DOTFILES_DIR/lib/private.sh"
-    private_sync
-}
-
-setup_private() {
-    eval "$(mise activate bash)"
-    private_setup
 }
 
 install_claude() {
@@ -218,14 +207,12 @@ main() {
     install_mosh
     install_mise
     clone_dotfiles
-    clone_private
     setup_symlinks
     install_mise_tools
     install_mitos_grammars
     install_helix
     install_wiz
     setup_previewers
-    setup_private
     install_claude
     install_agent_skills
     sync_agent_config
@@ -235,14 +222,14 @@ main() {
     echo ""
     echo "Next steps:"
     echo "  1. Restart your shell or run: source ~/.zshrc"
-    echo "  2. Run 'dotfiles doctor' to verify setup"
-    echo "     (note: gitconfig rewrites github https URLs to ssh, so add this"
-    echo "      machine's ssh key to GitHub before running 'dotfiles update';"
-    echo "      that update also clones the private overlay if it was skipped)"
+    echo "  2. Add this machine's ssh key to GitHub (gitconfig rewrites github"
+    echo "     https URLs to ssh), then run 'dotfiles update': it clones the"
+    echo "     private overlay and starts this host's jobs"
+    echo "  3. Run 'dotfiles doctor' to verify setup"
     if [[ "$platform" == "macos" ]]; then
-        echo "  3. Install additional tools as needed with 'brew install' or 'mise use'"
+        echo "  4. Install additional tools as needed with 'brew install' or 'mise use'"
     else
-        echo "  3. Install additional tools as needed with your package manager or 'mise use'"
+        echo "  4. Install additional tools as needed with your package manager or 'mise use'"
     fi
     echo ""
 }

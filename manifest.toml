@@ -1,0 +1,81 @@
+# What this repo puts on a machine. bin/dotfiles reads it: `dotfiles link` and
+# `dotfiles jobs` make the machine match, and `dotfiles doctor` fails while it
+# doesn't. The private overlay's private/manifest.toml is read the same way.
+#
+# The top-level tables apply to every host, [linux] and [macos] hold the same
+# tables for one OS, and [host.<hostname -s>] for one machine. A machine gets
+# all three. Targets start with ~/ and sources are relative to this file.
+#
+#   links   target = source, a file or a whole directory. A target its tool
+#           rewrites in place is { source = "...", replace = true }: a real
+#           file found there is backed up and replaced, where a plain link
+#           would stop and report it.
+#   trees   target directory = source directory. Every file under the source
+#           is linked at the same path under the target, so a new file needs
+#           no entry and the target can hold other things too.
+#   merges  target = a JSON settings file its tool rewrites as you use it.
+#           It is merged, never linked, so tool writes don't dirty the repo
+#           (merge_settings in bin/dotfiles has the rules).
+#   jobs    what the host runs: systemd user units by name, launchd plists by
+#           path. A unit or plist enabled on a host that doesn't list it is a
+#           doctor failure.
+#
+# Not here: ~/.agents/skills. bin/sync-agent-config populates it per skill from
+# the ben marketplace clone (which doesn't exist until claude has run), while
+# preserving skills installed independently by other tools.
+
+[links]
+# home directory dotfiles
+"~/.Rprofile" = "Rprofile"
+"~/.gitattributes" = "gitattributes"
+"~/.gitconfig" = "gitconfig"
+"~/.gitignore" = "gitignore"
+"~/.zprofile" = "zprofile"
+"~/.zshenv" = "zshenv"
+"~/.zshrc" = "zshrc"
+"~/.ssh/config" = "ssh_config"
+# AI agents
+"~/.claude/CLAUDE.md" = "claude/CLAUDE.md"
+"~/.codex/AGENTS.md" = "claude/CLAUDE.md"
+"~/.gemini/AGENTS.md" = "claude/CLAUDE.md"
+"~/.gemini/config/hooks.json" = "antigravity/hooks.json"
+"~/.config/agent-run/profiles.toml" = "agent-run/profiles.toml"
+# Hook definitions are portable; Codex stores their machine-local trust hashes
+# separately in ~/.codex/config.toml.
+"~/.codex/hooks.json" = { source = "codex/hooks.json", replace = true }
+# tools
+"~/.config/mise/config.toml" = "mise/config.toml"
+"~/.config/rex/init.lua" = "rex/init.lua"
+"~/.config/wiz-tui/config.toml" = "wiz-tui/config.toml"
+# yazi: file by file, because ~/.config/yazi/plugins is owned by `ya pkg`,
+# which also rewrites package.toml to record each plugin's rev and hash
+"~/.config/yazi/yazi.toml" = "yazi/yazi.toml"
+"~/.config/yazi/package.toml" = { source = "yazi/package.toml", replace = true }
+# whole-directory configs
+"~/.config/ghostty" = "ghostty"
+"~/.config/helix" = "helix"
+"~/.config/mitos" = "mitos"
+
+[merges]
+"~/.claude/settings.json" = "claude/settings.json"
+"~/.gemini/antigravity-cli/settings.json" = "antigravity/settings.json"
+
+[linux]
+# Every host runs the scheduler (a workflow's host: decides where it runs) and
+# ships its session logs to weddle, which a Mac does from push-to-weddle.
+jobs = ["wiz-due.timer", "ship-claude-logs.timer"]
+
+[linux.trees]
+# Every Linux host gets every unit, and jobs says which of them it enables. A
+# tree because ~/.config/systemd/user also holds other repos' units and
+# machine-local drop-ins.
+"~/.config/systemd/user" = "systemd/user"
+
+[macos]
+jobs = [
+  "launchd/com.benswift.wiz-due.plist",
+  "launchd/com.benswift.push-to-weddle.plist",
+]
+
+[host.weddle]
+jobs = ["ingest-claude-logs.timer", "portal-headless.service", "rex.service"]

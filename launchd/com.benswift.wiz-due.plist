@@ -13,8 +13,8 @@
   bin/wait-for-network skips a wake before wifi is up. Both exit 0: the next
   slot retries. wiz due's own stamps mean nothing runs twice.
 
-  `dotfiles jobs` installs and loads it on the hosts whose HOST_JOBS
-  (lib/symlink-manifest.sh) list it.
+  `dotfiles jobs` installs and loads it on the hosts whose jobs
+  (manifest.toml) list it.
 -->
 <plist version="1.0">
 <dict>

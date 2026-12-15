@@ -3,7 +3,7 @@
 # Comment this line if you don't want it to be added again.
 Include ~/.orbstack/ssh/config
 
-# The private overlay's hosts (lib/private.sh). Up here for the same reason as
+# The private overlay's hosts (bin/dotfiles's header). Up here for the same reason as
 # OrbStack's: an Include after a Host line is scoped to that block. A missing
 # file matches nothing, so a machine without the overlay just skips it.
 Include ~/.dotfiles/private/ssh_config

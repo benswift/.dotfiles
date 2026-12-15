@@ -24,11 +24,12 @@ mise-managed tools.
 
 ## Installation (manual)
 
-If you prefer to set things up manually:
+If you prefer to set things up manually (the second step needs
+[uv](https://docs.astral.sh/uv/)):
 
 ```bash
 git clone https://github.com/benswift/.dotfiles.git ~/.dotfiles
-~/.dotfiles/create_symlinks.sh
+~/.dotfiles/bin/dotfiles link
 ```
 
 ## Verification
@@ -67,7 +68,8 @@ This repo provides shared configuration for multiple AI coding agents, with
   `SessionStart` hook (`antigravity/hooks.json`) injects the `CLAUDE.md` of a
   repo that has no `AGENTS.md`, which `agy` doesn't read on its own.
 
-The `create_symlinks.sh` script sets up all necessary symlinks and directories.
+`dotfiles link` sets up all the symlinks and merged settings files, from
+`manifest.toml`.
 
 ### Personal skills plugin (`ben`)
 
@@ -110,7 +112,7 @@ mix usage_rules.sync AGENTS.md --all --inline usage_rules:all --link-to-folder d
 
 Config that names my accounts and machines (mail, backups, some ssh hosts) lives
 in a separate private repo, cloned into `private/` when the machine can read it.
-Everything here works without it; `lib/private.sh` lists the hooks.
+Everything here works without it; `bin/dotfiles`'s header lists the hooks.
 
 # License
 
