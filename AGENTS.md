@@ -24,6 +24,8 @@ repeat what the scripts already document.
   (`bin/dotfiles`'s header says what each does). `dotfiles settings` lists keys
   a machine's merged agent settings hold beyond the repo's layers, to promote
   into one
+- `sysup` --- upgrade the system's packages, mise and its tools, then
+  `dotfiles update`; watson runs it weekly
 - `./install.sh` --- bootstrap a new machine (also works via curl)
 
 ## Repo structure

@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Sunday 04:30: run bin/sysup (brew, mise and its tools, uv's tools, then
+  `dotfiles update`) under bin/launchd-run, for a machine nobody sits at to run
+  it by hand. Under mise exec so the [env] block reaches it. One failed run
+  files the task and pages (-n 1): the next try is a week away. A run that
+  finds no network is skipped with exit 0.
+
+  `dotfiles update` reloads this job when this file changes, from inside the
+  job; load_agent in bin/dotfiles says how it survives that.
+
+  `dotfiles jobs` installs and loads it on the hosts whose jobs
+  (manifest.toml) list it.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.benswift.sysup</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/ben/.dotfiles/bin/launchd-run</string>
+        <string>sysup</string>
+        <string>-t</string>
+        <string>5400</string>
+        <string>-n</string>
+        <string>1</string>
+        <string>--</string>
+        <string>/bin/sh</string>
+        <string>-c</string>
+        <string>wait-for-network || exit 0; mise exec --cd "$HOME" -- sysup</string>
+    </array>
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Weekday</key>
+        <integer>0</integer>
+        <key>Hour</key>
+        <integer>4</integer>
+        <key>Minute</key>
+        <integer>30</integer>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>/Users/ben/Library/Logs/sysup.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/ben/Library/Logs/sysup.log</string>
+</dict>
+</plist>

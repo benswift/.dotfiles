@@ -79,3 +79,6 @@ jobs = [
 
 [host.weddle]
 jobs = ["ingest-claude-logs.timer", "portal-headless.service", "rex.service"]
+
+[host.watson]
+jobs = ["launchd/com.benswift.sysup.plist"]

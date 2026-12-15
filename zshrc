@@ -39,20 +39,6 @@ alias ayr="claude --dangerously-skip-permissions --remote-control"
 alias ayf="claude --setting-sources user,local --dangerously-skip-permissions --model fable --effort high"
 alias oy="command codex --dangerously-bypass-approvals-and-sandbox"
 alias gy="agy --dangerously-skip-permissions"
-sysup() {
-    if [[ "$OSTYPE" == darwin* ]]; then
-        HOMEBREW_NO_UPGRADE_AUTO_UPDATES_CASKS=1 brew upgrade --formula --yes
-    else
-        sudo apt update && sudo apt upgrade -y
-    fi
-    # install.sh's mise is the mise.run binary on both platforms, which no
-    # package manager upgrades.
-    mise self-update -y
-    mise plugin update
-    mise upgrade -y
-    uv tool upgrade --all
-    dotfiles update
-}
 alias task="backlog task"
 # ww: my open tasks as a terminal UI (wiz-tui, built by bin/wiz-build);
 # `ww list` prints them and `ww add some words` files one

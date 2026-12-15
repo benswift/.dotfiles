@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# sysup --- bring this machine's software up to date: the system's packages,
+# mise and the tools it installs, uv's tools, then `dotfiles update`.
+#
+# Run by hand on a machine Ben works at. watson, which nobody sits at, runs it
+# weekly (launchd/com.benswift.sysup.plist).
+#
+# A step runs whatever the one before it did, and the exit status is non-zero
+# if any failed: one package that won't upgrade doesn't hold back the rest, and
+# launchd-run still hears of it.
+#
+# mise is install.sh's own binary (mise.run) on both platforms, which no
+# package manager upgrades, so it updates itself here.
+set -uo pipefail
+
+status=0
+step() {
+    echo "== $*"
+    "$@" && return
+    echo "sysup: failed: $*" >&2
+    status=1
+    return 1
+}
+
+if [[ "$(uname -s)" == Darwin ]]; then
+    export HOMEBREW_NO_UPGRADE_AUTO_UPDATES_CASKS=1
+    step brew upgrade --formula --yes
+else
+    step sudo apt update && step sudo apt upgrade -y
+fi
+step mise self-update -y
+step mise plugin update
+step mise upgrade -y
+step uv tool upgrade --all
+step dotfiles update
+exit "$status"
