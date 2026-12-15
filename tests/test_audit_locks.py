@@ -1,6 +1,12 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["pytest", "pytest-xdist"]
+# ///
 """Ensure the dependency scanner covers universal locks without installing them."""
 
 import runpy
+import sys
 from pathlib import Path
 
 import pytest
@@ -79,3 +85,7 @@ def test_the_actions_lock_is_not_audited_as_a_uv_lock(tmp_path: Path) -> None:
     )
 
     assert uv_locks(tmp_path) == ["uv.lock"]
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-n", "auto", "-q"]))
