@@ -74,14 +74,14 @@ restic = "0.19.1"
 # compiles it everywhere. The rest below pull prebuilt release binaries.
 "cargo:mergiraf" = "latest"
 oxipng = "latest"
-"github:WGUNDERWOOD/tex-fmt" = { version = "latest", exe = "tex-fmt" }
+"github:WGUNDERWOOD/tex-fmt" = "latest"
 flyctl = "latest"
 oxfmt = "latest"
 typstyle = "latest"
 shfmt = "latest"
 # headless-terminal MCP server (drives neomutt and other TUIs from Claude
-# Code). Release ships bare per-target binaries, so pin the exe name.
-"github:memextech/ht-mcp" = { version = "latest", exe = "ht-mcp" }
+# Code). Release ships bare per-target binaries, so name the installed file.
+"github:memextech/ht-mcp" = { version = "latest", bin = "ht-mcp" }
 # linting for this repo's own bash scripts (bin/*, lib/*)
 shellcheck = "latest"
 # bin/check-secrets' scanner
