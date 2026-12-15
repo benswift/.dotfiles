@@ -103,28 +103,33 @@ merge_json() {
     fi
 }
 
-# Remove links under ~/.config/systemd that point into this repo but are no
-# longer in the manifest: a retired unit's, or every one on a Mac. Units from
-# other repos are left alone, and so are .wants/ links: those record what is
-# enabled, which is systemctl's to change.
-prune_systemd_links() {
-    local dir="$HOME/.config/systemd" link wanted entry
-    [[ -d "$dir" ]] || return 0
-    wanted=" "
-    for entry in "${SYMLINK_MANIFEST[@]}"; do
-        wanted+="$(manifest_target "$entry") "
+# Remove the links an earlier run made whose entries have since left the
+# manifest: a retired config's, or a unit's on a host that no longer gets it.
+# The state file lists what the last run linked, so only this script's own
+# links are candidates, and one is removed only while it still points into
+# this repo.
+prune_stale_links() {
+    local state="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/links"
+    local wanted=$'\n' entry link
+    for entry in "${SYMLINK_MANIFEST[@]}" "${SYMLINK_MANIFEST_WITH_BACKUP[@]}"; do
+        wanted+="$(manifest_target "$entry")"$'\n'
     done
-    while IFS= read -r link; do
-        [[ "$link" != *.wants/* && "$(readlink "$link")" == "$DOTFILES_DIR"/* ]] || continue
-        [[ "$wanted" == *" $link "* ]] && continue
-        if [[ "$DRY_RUN" == "true" ]]; then
-            echo -e "${YELLOW}[DRY RUN] Would remove stale link: $link${NC}"
-        else
-            rm "$link"
-            echo -e "${GREEN}✓ Removed stale link: $link${NC}"
-        fi
-    done < <(find "$dir" -type l)
-    [[ "$DRY_RUN" == "true" ]] || find "$dir" -mindepth 1 -type d -empty -delete
+    if [[ -f "$state" ]]; then
+        while IFS= read -r link; do
+            [[ "$wanted" == *$'\n'"$link"$'\n'* ]] && continue
+            [[ -L "$link" && "$(readlink "$link")" == "$DOTFILES_DIR"/* ]] || continue
+            if [[ "$DRY_RUN" == "true" ]]; then
+                echo -e "${YELLOW}[DRY RUN] Would remove stale link: $link${NC}"
+            else
+                rm "$link"
+                rmdir "$(dirname "$link")" 2>/dev/null || true
+                echo -e "${GREEN}✓ Removed stale link: $link${NC}"
+            fi
+        done <"$state"
+    fi
+    [[ "$DRY_RUN" == "true" ]] && return 0
+    mkdir -p "$(dirname "$state")"
+    printf '%s' "${wanted#$'\n'}" >"$state"
 }
 
 main() {
@@ -155,8 +160,8 @@ main() {
         merge_json "$(manifest_source "$entry")" "$(manifest_target "$entry")" || failed=$((failed + 1))
     done
 
-    echo -e "\nPruning stale systemd links..."
-    prune_systemd_links
+    echo -e "\nPruning stale links..."
+    prune_stale_links
 
     if ((failed)); then
         echo -e "\n${RED}✗ $failed entries failed (see above)${NC}"

@@ -123,6 +123,7 @@ def test_create_symlinks_merges_into_a_live_file(tmp_path: Path) -> None:
         target.write_text(json.dumps(live))
 
     env = {**os.environ, "HOME": str(home), "DOTFILES_DIR": str(REPO)}
+    env.pop("XDG_STATE_HOME", None)
     run = [str(REPO / "create_symlinks.sh")]
     subprocess.run(run, env=env, capture_output=True, check=True)
     first = {source: target.read_text() for source, target in targets.items()}
