@@ -103,7 +103,9 @@ main_rev() {
 # place. Called as a condition, where set -e is off, so each step is checked.
 build() {
     local rev="$1" version stage ok=0
-    git -C "$SRC" -c advice.detachedHead=false checkout -q "$rev" || return 1
+    # --force: the checkout is this script's own, and a tracked file a build
+    # left changed (mise re-resolving mise.lock) would block every later one.
+    git -C "$SRC" -c advice.detachedHead=false checkout -q --force "$rev" || return 1
     version="$(git -C "$SRC" describe --tags --always --long --abbrev=10 "$rev")" || return 1
     mkdir -p "$WIZ_PREFIX/bin" || return 1
     stage="$(mktemp -d "$WIZ_PREFIX/bin/.wiz-build.XXXXXX")" || return 1
