@@ -287,6 +287,22 @@ check_mise_tools() {
     fi
 }
 
+# The untracked mise env is the one part of a machine's setup the repo can't
+# supply. bin/oncall pages with these two, and a page it can't send is only
+# logged. By name: no value reaches this shell.
+check_secrets() {
+    section "Checking secrets..."
+
+    local name
+    for name in PUSHOVER_TOKEN PUSHOVER_USER_KEY; do
+        if mise --cd "$HOME" env --json 2>/dev/null | jq -e --arg name "$name" 'has($name)' >/dev/null; then
+            check_pass "$name set"
+        else
+            check_fail "$name not in the mise env (~/.config/mise/config.local.toml) --- job failures can't page"
+        fi
+    done
+}
+
 check_directories() {
     section "Checking directories..."
 
@@ -461,6 +477,7 @@ doctor() {
     check_tools
     check_script_deps
     check_mise_tools
+    check_secrets
     check_directories
     check_jobs
     check_private
