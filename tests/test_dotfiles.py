@@ -17,6 +17,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import plistlib
 import subprocess
 import sys
 from pathlib import Path
@@ -63,7 +64,13 @@ FAKES = {
         verb="$1"
         shift
         case "$verb" in
-        print) grep -qx "${1##*/}" "$FAKE_STATE/loaded" 2>/dev/null ;;
+        print)
+            grep -qx "${1##*/}" "$FAKE_STATE/loaded" 2>/dev/null || exit 113
+            # As launchd shows a job with a run in progress.
+            [ -f "$FAKE_STATE/pid.${1##*/}" ] &&
+                printf '\tstate = running\n\tpid = %s\n' "$(cat "$FAKE_STATE/pid.${1##*/}")"
+            exit 0
+            ;;
         bootout)
             echo "bootout ${1##*/}" >>"$FAKE_STATE/log"
             grep -qx "${1##*/}" "$FAKE_STATE/loaded" 2>/dev/null || exit 3
@@ -492,6 +499,40 @@ def test_mac_installs_a_job_once_and_reloads_it_when_its_plist_changes(
 
     assert installed.read_text() == "v2"
     assert box.calls() == ["bootout com.benswift.job", "bootstrap com.benswift.job"]
+
+
+def test_mac_job_that_reloads_itself_hands_the_reload_to_a_job_of_its_own(
+    box: Box,
+) -> None:
+    installed = agents(box, "com.benswift.job")
+    assert box.jobs()
+    box.calls()
+    agents(box, "com.benswift.job", "v2")
+    box.set("pid.com.benswift.job", str(os.getppid()))
+
+    assert box.jobs()
+
+    assert installed.read_text() == "v2"
+    assert box.calls() == [
+        "bootout com.benswift.job.reload",
+        "bootstrap com.benswift.job.reload",
+    ]
+    helper = plistlib.loads(
+        (box.machine.state / "com.benswift.job.reload.plist").read_bytes()
+    )
+    assert helper["RunAtLoad"]
+
+    # What launchd then runs, without its wait for this run to finish.
+    shell, flag, script = helper["ProgramArguments"]
+    subprocess.run([shell, flag, script.removeprefix("sleep 30; ")], check=False)
+
+    assert box.calls() == [
+        "bootout com.benswift.job",
+        "bootstrap com.benswift.job",
+        "bootout com.benswift.job.reload",
+    ]
+    assert not mod.plan_jobs(box.desired, box.machine)
+    assert not (box.machine.state / "com.benswift.job.reload.plist").exists()
 
 
 def test_mac_loads_a_job_whose_plist_is_in_place_but_not_loaded(box: Box) -> None:

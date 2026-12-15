@@ -512,11 +512,50 @@ def launchctl(*args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def load_agent(plist: Path, installed: Path, domain: str) -> None:
+def ancestors() -> set[int]:
+    """This process and every one above it."""
+    found: set[int] = set()
+    pid = os.getpid()
+    while pid > 1 and pid not in found:
+        found.add(pid)
+        parent = quiet("ps", "-o", "ppid=", "-p", str(pid)).stdout.strip()
+        pid = int(parent) if parent.isdigit() else 0
+    return found
+
+
+def load_agent(plist: Path, installed: Path, domain: str, state: Path) -> None:
     installed.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(plist, installed)
-    launchctl("bootout", f"{domain}/{plist.stem}")  # fails when it wasn't loaded
-    launchctl("bootstrap", domain, str(installed)).check_returncode()
+    label = plist.stem
+    # launchd names a job in its environment (XPC_SERVICE_NAME), but that is
+    # "0" by the time uv has started this, so ask launchd whose process it is.
+    running = re.search(
+        r"^\s*pid = (\d+)$",
+        launchctl("print", f"{domain}/{label}").stdout,
+        re.MULTILINE,
+    )
+    if not (running and int(running[1]) in ancestors()):
+        launchctl("bootout", f"{domain}/{label}")  # fails when it wasn't loaded
+        launchctl("bootstrap", domain, str(installed)).check_returncode()
+        return
+    # This is the job being reloaded (sysup's `dotfiles update`). bootout ends
+    # every process the job started, this one included and wherever it has
+    # moved itself, so the bootstrap after it would never run and the job
+    # would stay unloaded. A job of its own does the reload: it lets this run
+    # finish first, then removes itself.
+    helper = f"{label}.reload"
+    definition = state / f"{helper}.plist"
+    script = (
+        f"sleep 30; launchctl bootout {domain}/{label}; "
+        f"launchctl bootstrap {domain} {shlex.quote(str(installed))}; "
+        f"rm -f {shlex.quote(str(definition))}; "
+        f"launchctl bootout {domain}/{helper}"
+    )
+    job = {"Label": helper, "ProgramArguments": ["/bin/sh", "-c", script]}
+    definition.parent.mkdir(parents=True, exist_ok=True)
+    definition.write_bytes(plistlib.dumps({**job, "RunAtLoad": True}))
+    launchctl("bootout", f"{domain}/{helper}")  # left over from a run cut short
+    launchctl("bootstrap", domain, str(definition)).check_returncode()
 
 
 def plan_agents(desired: Desired, machine: Machine) -> list[Step]:
@@ -536,7 +575,9 @@ def plan_agents(desired: Desired, machine: Machine) -> list[Step]:
         else:
             continue
         summary = f"install and load {plist.stem} ({why})"
-        steps.append(Step(summary, partial(load_agent, plist, installed, domain)))
+        steps.append(
+            Step(summary, partial(load_agent, plist, installed, domain, machine.state))
+        )
     listed = {plist.name for plist in desired.plists}
     strays = sorted(
         stray
