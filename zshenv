@@ -35,3 +35,6 @@ export EXT_MIDI_OUT_DEVICE_NAME="Maschine 2 Virtual Input"
 # Rex draws kitty graphics but isn't on Claude Code's terminal allowlist; the
 # image-preview@ben plugin needs this to draw images under Read calls.
 [[ $TERM_PROGRAM == rex ]] && export CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1
+# The oldest macOS that mise locks conda: tools for. Off a Mac it assumes 13.0,
+# which is too old for Ghostscript's build; a Mac uses its own version.
+[[ $OSTYPE == linux* ]] && export CONDA_OVERRIDE_OSX=14.5
