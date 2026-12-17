@@ -10,8 +10,8 @@
 #   DIR is a directory holding a committed mise.lock. With none, every
 #   committed mise.lock under ~/projects, except ~/projects/archive.
 #
-# conda: tools (Ghostscript) are left out of the bump: mise can't resolve their
-# macOS arm64 entry from Linux, and they're pinned to an exact version anyway.
+# Locking a conda: tool (Ghostscript) from Linux needs CONDA_OVERRIDE_OSX, which
+# zshenv sets.
 set -euo pipefail
 
 # "tool version" per line, from a mise.lock's [[tools.<name>]] entries.
@@ -41,21 +41,15 @@ while read -r dir; do
         continue
     fi
     before="$(versions "$dir/mise.lock")"
-    # Name the tools only when some must be left out: a bare `mise lock` also
-    # covers tools that tasks declare.
-    tools=()
-    if grep -q "^\[\[tools\.\"conda:" "$dir/mise.lock"; then
-        mapfile -t tools < <(awk '$1 !~ /^conda:/ { print $1 }' <<<"$before")
-    fi
-    if ! err="$(cd "$dir" && mise lock --bump "${tools[@]}" 2>&1)"; then
+    if ! err="$(cd "$dir" && mise lock --bump 2>&1)"; then
         echo "FAIL  $name: mise lock --bump: $(tail -n 1 <<<"$err")"
         failed=$((failed + 1))
         continue
     fi
     after="$(versions "$dir/mise.lock")"
-    [[ "$before" == "$after" ]] && continue
+    git -C "$dir" diff --quiet -- mise.lock && continue
     changed=$((changed + 1))
-    echo "bump  $name:"
+    echo "bump  $name:$([[ "$before" == "$after" ]] && echo " no new versions, only their checksums or dependencies")"
     LC_ALL=C join -a 2 <(echo "$before") <(echo "$after") |
         awk 'NF == 3 && $2 != $3 { print "        " $1 " " $2 " -> " $3 } NF == 2 { print "        " $1 " (new) " $2 }'
     if ! err="$(cd "$dir" && mise install 2>&1)"; then
