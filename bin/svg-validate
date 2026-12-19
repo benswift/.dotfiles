@@ -129,6 +129,34 @@ def check_no_script(root: etree._Element) -> CheckResult:
     return CheckResult("ok", "script", "no <script> elements")
 
 
+def check_no_event_handlers(root: etree._Element) -> CheckResult:
+    handlers: list[str] = []
+    for el in root.iter():
+        if not isinstance(el.tag, str):
+            continue
+        for attr in el.attrib:
+            name = str(attr).rsplit("}", 1)[-1]
+            if name.lower().startswith("on"):
+                handlers.append(f"{name} on <{_local_name(el)}>")
+    if handlers:
+        return CheckResult(
+            "err",
+            "event-handler",
+            f"event-handler attribute(s): {', '.join(handlers[:5])}"
+            + (", …" if len(handlers) > 5 else ""),
+        )
+    return CheckResult("ok", "event-handler", "no event-handler attributes")
+
+
+def check_no_foreign_object(root: etree._Element) -> CheckResult:
+    found = _elements_by_local_name(root, "foreignObject")
+    if found:
+        return CheckResult(
+            "err", "foreign-object", f"{len(found)} <foreignObject> element(s) present"
+        )
+    return CheckResult("ok", "foreign-object", "no <foreignObject> elements")
+
+
 DANGEROUS_HREF_PREFIXES = (
     "javascript:",
     "data:text/html",
@@ -279,6 +307,8 @@ def _checks_on_root(
         check_root_svg(root),
         check_viewbox(root),
         check_no_script(root),
+        check_no_event_handlers(root),
+        check_no_foreign_object(root),
         check_dangerous_hrefs(root),
         check_external_hrefs(root),
         check_embedded_raster(root),
@@ -288,15 +318,23 @@ def _checks_on_root(
     ]
 
 
+class Checks(list[CheckResult]):
+    """Check results in order, plus the parsed root (None if not well-formed)."""
+
+    root: etree._Element | None = None
+
+
 def run_checks(
     text: str,
     palette_rgb: list[tuple[int, int, int]] | None = None,
     max_nodes: int = 500,
-) -> list[CheckResult]:
+) -> Checks:
     root, parse_result = parse_svg(text)
-    if root is None:
-        return [parse_result]
-    return [parse_result] + _checks_on_root(root, palette_rgb, max_nodes)
+    results = Checks([parse_result])
+    results.root = root
+    if root is not None:
+        results.extend(_checks_on_root(root, palette_rgb, max_nodes))
+    return results
 
 
 app = typer.Typer(add_completion=False)
@@ -330,17 +368,12 @@ def main(
             else:
                 palette_rgb.append(rgb)
 
-    root, parse_result = parse_svg(text)
-    _print_result(parse_result)
-    if root is None:
-        raise typer.Exit(1)
-
-    results = [parse_result] + _checks_on_root(root, palette_rgb, max_nodes)
-    for r in results[1:]:
+    results = run_checks(text, palette_rgb, max_nodes)
+    for r in results:
         _print_result(r)
 
-    if fix:
-        path.write_text(pretty_print(root), encoding="utf-8")
+    if fix and results.root is not None:
+        path.write_text(pretty_print(results.root), encoding="utf-8")
         print("formatted: 2-space indent")
 
     has_err = any(r.level == "err" for r in results)

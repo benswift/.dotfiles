@@ -411,6 +411,54 @@ class TestOutputStreams:
         assert "✗" not in r.stdout
 
 
+class TestUnsafeContent:
+    def _run(self, tmp_path: Path, body: str, root_attrs: str = ""):
+        p = tmp_path / "x.svg"
+        p.write_text(
+            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"{root_attrs}>'
+            f"{body}</svg>"
+        )
+        return subprocess.run(
+            [str(SCRIPT), str(p)], capture_output=True, text=True, check=False
+        )
+
+    def test_event_handler_on_root_fails(self, tmp_path: Path):
+        r = self._run(tmp_path, "", ' onload="alert(1)"')
+        assert r.returncode == 1
+        assert "✗ event-handler" in r.stderr
+        assert "onload on <svg>" in r.stderr
+
+    def test_event_handler_on_child_fails(self, tmp_path: Path):
+        r = self._run(tmp_path, '<rect width="1" height="1" onclick="x()"/>')
+        assert r.returncode == 1
+        assert "onclick on <rect>" in r.stderr
+
+    def test_foreign_object_fails(self, tmp_path: Path):
+        r = self._run(tmp_path, "<foreignObject><div/></foreignObject>")
+        assert r.returncode == 1
+        assert "✗ foreign-object" in r.stderr
+
+    def test_clean_svg_passes_both_checks(self, tmp_path: Path):
+        r = self._run(tmp_path, '<rect width="1" height="1" fill="#fff"/>')
+        assert r.returncode == 0
+        assert "✓ event-handler" in r.stdout
+        assert "✓ foreign-object" in r.stdout
+
+
+class TestFixFlag:
+    def test_fix_pretty_prints_in_place(self, tmp_path: Path):
+        p = tmp_path / "f.svg"
+        p.write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">'
+            '<rect width="1" height="1"/></svg>'
+        )
+        r = subprocess.run(
+            [str(SCRIPT), str(p), "--fix"], capture_output=True, text=True, check=False
+        )
+        assert r.returncode == 0
+        assert '\n  <rect width="1" height="1"/>\n' in p.read_text()
+
+
 if __name__ == "__main__":
     import pytest
 
