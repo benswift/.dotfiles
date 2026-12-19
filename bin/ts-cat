@@ -14,9 +14,8 @@
 #
 # Highlighting is done by lumis (tree-sitter parsing with nvim-treesitter
 # queries; https://lumis.sh), installed via mise. Its parsers are WASM files
-# cached in ~/.local/share/lumis --- bin/lumis-parsers pre-fetches the common
-# set, and lumis silently downloads any other parser on first use. A file it
-# has no parser for is passed through as plain text, so no output-sniffing is
+# cached in ~/.local/share/lumis, and lumis downloads a missing one on first
+# use. A file it has no parser for is passed through as plain text, so no output-sniffing is
 # needed to detect that case.
 #
 # Two constraints come from piper, and both are load-bearing:
@@ -58,7 +57,7 @@ fi
 MAX_LINES="${TS_CAT_MAX_LINES:-5000}"
 
 # lumis themes are hex palettes from Neovim colour schemes, so previews can't
-# follow the terminal's ANSI palette the way helix and the prompt do.
+# follow the terminal's ANSI palette the way mitos and the prompt do.
 THEME="${TS_CAT_THEME:-catppuccin_mocha}"
 
 # lumis picks a language from the file extension (falling back to shebang).

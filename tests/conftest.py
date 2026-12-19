@@ -16,7 +16,7 @@ import pytest
 # and git's own settings, CI's markers, and this repo's documented overrides.
 KEPT = {"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM"}
 KEPT |= {"TMPDIR", "TZ", "CI", "GITHUB_ACTIONS"}
-KEPT |= {"WIZ", "HELIX_SRC", "HELIX_PREFIX"}
+KEPT |= {"WIZ"}
 KEPT_PREFIXES = ("LC_", "XDG_", "UV_", "PYTEST_")
 
 

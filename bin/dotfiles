@@ -750,16 +750,12 @@ def check_tools(machine: Machine, _desired: Desired) -> Iterator[Result]:
     grammars = quiet(scripts / "mitos-grammars", "--check")
     built = "mitos custom grammars built"
     yield verdict(grammars.returncode == 0, built, said(grammars))
-    # helix, the wiz engine and wiz-tui are built from source by their bin/
-    # scripts, not installed by mise, so being on PATH proves nothing: each
-    # must be the build its script would make, with nothing shadowing it.
-    builds = {
-        "helix": ("helix-build", "helix (source build at the pinned rev)"),
-        "wiz": ("wiz-build", "wiz and wiz-tui (source builds of main)"),
-    }
-    for name, (script, built) in builds.items():
-        check = quiet(scripts / script, "--check")
-        yield verdict(check.returncode == 0, built, f"{name}: {last_line(check)}")
+    # The wiz engine and wiz-tui are built from source by bin/wiz-build, not
+    # installed by mise, so being on PATH proves nothing: each must be the
+    # build the script would make, with nothing shadowing it.
+    check = quiet(scripts / "wiz-build", "--check")
+    built = "wiz and wiz-tui (source builds of main)"
+    yield verdict(check.returncode == 0, built, f"wiz: {last_line(check)}")
     # A vault missing from the registry silently drops out of wiz's commands
     # and of the wiz-due scheduler.
     for vault in VAULTS.get(machine.host, DEFAULT_VAULTS):
@@ -1015,31 +1011,22 @@ def apply(machine: Machine) -> int:
     done = link(machine, desired)
     # Install whatever a pull changed in mise/config.toml, before the steps
     # below run scripts written against the new versions. A pin that moved is
-    # the case that matters: restic's reads and writes a shared backup repo,
-    # and lumis's CLI is what bin/lumis-parsers drives. A tool on "latest" that
-    # is already installed is left alone --- upgrading those is `mise
-    # upgrade`'s job. From $HOME, so only the global config is in scope and not
-    # a mise.toml in whatever directory this was run from.
+    # the case that matters: restic's reads and writes a shared backup repo. A
+    # tool on "latest" that is already installed is left alone --- upgrading
+    # those is `mise upgrade`'s job. From $HOME, so only the global config is
+    # in scope and not a mise.toml in whatever directory this was run from.
     subprocess.run(["mise", "--cd", machine.home, "install", "--yes"], check=True)
     # Each build is a no-op unless its input moved: a [[grammar]] entry or the
-    # mitos pin, helix/pinned-rev, the wiz engine's main.
+    # mitos pin, the wiz engine's main.
     attempt(
         [scripts / "mitos-grammars"],
         "mitos grammar build failed --- run 'mitos-grammars'",
-    )
-    attempt(
-        [scripts / "helix-build"],
-        "helix build failed --- hx is still the previously built binary",
     )
     attempt(
         [scripts / "wiz-build"],
         "wiz build failed --- wiz is still the previously built binary",
     )
     subprocess.run([scripts / "sync-agent-config", "--update-claude"], check=True)
-    attempt(
-        [scripts / "lumis-parsers", "--update"],
-        "parser sync failed --- yazi previews fall back to bat",
-    )
     if os.access(machine.overlay / "setup", os.X_OK):
         attempt([machine.overlay / "setup"], "private overlay: setup failed")
     # Last, so a job this run enables starts with its tools already installed.

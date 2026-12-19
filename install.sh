@@ -115,19 +115,6 @@ install_mitos_grammars() {
         warn "mitos grammar build failed --- run 'mitos-grammars' once the machine is set up"
 }
 
-install_helix() {
-    info "Building helix from source..."
-    eval "$(mise activate bash)"
-    # Not a mise tool: upstream has cut no release since 25.07.1 and ships no
-    # nightly, so bin/helix-build compiles the commit pinned in
-    # helix/pinned-rev. A first run also builds ~300 tree-sitter grammars.
-    # --no-test because the integration suite wants the language servers, and
-    # the private overlay's setup, which installs one, comes with the first
-    # `dotfiles update`.
-    "$DOTFILES_DIR/bin/helix-build" --no-test ||
-        warn "helix build failed --- run 'helix-build' once the machine is set up"
-}
-
 install_wiz() {
     info "Building the wiz engine from source..."
     eval "$(mise activate bash)"
@@ -138,12 +125,11 @@ install_wiz() {
 }
 
 setup_previewers() {
-    info "Installing yazi plugins and tree-sitter parsers..."
+    info "Installing yazi plugins..."
     eval "$(mise activate bash)"
     # piper.yazi, pinned in yazi/package.toml; yazi/yazi.toml routes previews
     # through it into bin/ts-cat
     ya pkg install || warn "ya pkg install failed --- yazi previews will use the built-in previewer"
-    "$DOTFILES_DIR/bin/lumis-parsers" || warn "parser fetch failed --- ts-cat will fall back to bat"
 }
 
 install_claude() {
@@ -210,7 +196,6 @@ main() {
     setup_symlinks
     install_mise_tools
     install_mitos_grammars
-    install_helix
     install_wiz
     setup_previewers
     install_claude

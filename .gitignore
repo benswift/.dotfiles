@@ -22,5 +22,5 @@ codex.md
 claude-plugins/
 
 # The private overlay, its own repo (bin/dotfiles's header). .ignore re-includes it
-# for rg, fd and helix, so it searches as part of this tree.
+# for rg, fd and mitos, so it searches as part of this tree.
 /private/

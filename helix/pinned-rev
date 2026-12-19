@@ -1,4 +1,0 @@
-# The helix commit bin/helix-build compiles. Bump it with
-# `helix-build --update` and commit the result, so every machine builds the
-# same editor.
-1a3fdfda6dfdda4567af6093a6249bb2bb422fc6

@@ -2,7 +2,7 @@
 // the cursor whenever the window regains focus. Runs after cursor_warp.glsl,
 // so iChannel0 here is the warp shader's output.
 //
-// The halo shows only while the real cursor is visible. Helix hides it in
+// The halo shows only while the real cursor is visible. mitos hides it in
 // normal mode and draws its own block, so there the halo is absent; the bar
 // (insert, shell prompt) and underline (select) get one.
 

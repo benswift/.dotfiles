@@ -53,7 +53,6 @@
 "~/.config/yazi/package.toml" = { source = "yazi/package.toml", replace = true }
 # whole-directory configs
 "~/.config/ghostty" = "ghostty"
-"~/.config/helix" = "helix"
 "~/.config/mitos" = "mitos"
 
 [merges]
