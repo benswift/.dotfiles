@@ -46,8 +46,9 @@ def requirements(path: Path) -> str:
 
 
 # Tracked *.lock files that are not uv locks. gh actions-lock writes YAML, and
-# CI verifies it with its own step.
-NOT_UV_LOCKS = {".github/workflows/actions.lock"}
+# CI verifies it with its own step; mise.lock holds tool downloads, which mise
+# checks against its checksums.
+NOT_UV_LOCKS = {".github/workflows/actions.lock", "mise.lock"}
 
 
 def uv_locks(root: Path) -> list[str]:

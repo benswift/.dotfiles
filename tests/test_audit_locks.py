@@ -65,9 +65,9 @@ def test_unverifiable_locks_fail_closed(tmp_path: Path, content: str) -> None:
         requirements(lock)
 
 
-def test_the_actions_lock_is_not_audited_as_a_uv_lock(tmp_path: Path) -> None:
-    """gh actions-lock writes YAML to a *.lock path; parsing it as a uv lock
-    fails the whole audit."""
+def test_other_tools_locks_are_not_audited_as_uv_locks(tmp_path: Path) -> None:
+    """gh actions-lock and mise write *.lock files of their own; parsing one
+    as a uv lock fails the whole audit."""
     import subprocess
 
     uv_locks = runpy.run_path(
@@ -77,9 +77,10 @@ def test_the_actions_lock_is_not_audited_as_a_uv_lock(tmp_path: Path) -> None:
     workflows.mkdir(parents=True)
     (workflows / "actions.lock").write_text("version: 'v0.0.3'\n")
     (tmp_path / "uv.lock").write_text("version = 1\n")
+    (tmp_path / "mise.lock").write_text("lockfile_version = 5\n")
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     subprocess.run(
-        ["git", "add", ".github/workflows/actions.lock", "uv.lock"],
+        ["git", "add", ".github/workflows/actions.lock", "uv.lock", "mise.lock"],
         cwd=tmp_path,
         check=True,
     )
