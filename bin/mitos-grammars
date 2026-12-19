@@ -5,11 +5,10 @@
 #
 # `ms --grammar build` with no `use-grammars` key rebuilds all ~300, and the
 # copies it writes to ~/.local/share/mitos/runtime/grammars outrank the
-# release's own. languages.toml can't carry the key itself, because helix
-# reads the same file (helix/languages.toml links to it) and its build would
-# then compile only these. So this runs ms against a throwaway config dir
+# release's own. So this runs ms against a throwaway config dir
 # (MITOS_CONFIG_DIR) holding the file with `use-grammars = { only = [...] }`
-# prepended; built grammars still land in the real data dir. Already-built
+# prepended, the list made from the [[grammar]] entries so languages.toml need
+# not repeat them; built grammars still land in the real data dir. Already-built
 # grammars at the pinned rev are left alone, so a rerun costs nothing.
 #
 # Run after changing a [[grammar]] entry or bumping mitos in mise/config.toml;
@@ -29,7 +28,11 @@ esac
 
 languages="$(cd "$(dirname "$0")/.." && pwd)/mitos/languages.toml"
 
-mapfile -t names < <(awk '
+# A read loop, not mapfile: install.sh runs this under macOS's bash 3.2.
+names=()
+while IFS= read -r name; do
+    names+=("$name")
+done < <(awk '
     /^\[\[grammar\]\]/ { g = 1; next }
     /^\[/ { g = 0 }
     g && /^name *=/ { sub(/^name *= *"/, ""); sub(/".*/, ""); print }
