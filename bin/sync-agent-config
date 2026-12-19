@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
 # Synchronise AI-agent configuration that cannot be represented as plain
-# dotfile symlinks, such as Claude plugin installation and Codex skill links.
+# dotfile symlinks, such as Claude plugin installation and the skill links
+# that Codex and agy read.
 #
 set -euo pipefail
 
@@ -38,6 +39,15 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+# Run `claude ARGS...`; on failure warn "couldn't WHAT: <last line of output>".
+claude_or_warn() {
+    local what="$1" out
+    shift
+    if ! out="$(claude "$@" 2>&1)"; then
+        warn "couldn't $what: $(tail -n 1 <<<"$out")"
+    fi
+}
+
 sync_claude_plugins() {
     local settings="$DOTFILES_DIR/claude/settings.json"
 
@@ -63,44 +73,35 @@ sync_claude_plugins() {
     # repo should still get the public plugins.
     local spec plugin
     while IFS= read -r spec; do
-        claude plugin marketplace add "$spec" >/dev/null 2>&1 ||
-            warn "couldn't add Claude marketplace $spec"
+        claude_or_warn "add Claude marketplace $spec" plugin marketplace add "$spec"
     done < <(jq -r '.extraKnownMarketplaces // {} | to_entries[] | .value.source |
         if .repo then .repo + (if .ref then "@" + .ref else "" end)
         else .url + (if .ref then "#" + .ref else "" end) end' "$settings")
     while IFS= read -r plugin; do
-        claude plugin install --scope user "$plugin" >/dev/null 2>&1 ||
-            warn "couldn't install Claude plugin $plugin"
+        claude_or_warn "install Claude plugin $plugin" plugin install --scope user "$plugin"
     done < <(jq -r '.enabledPlugins // {} | to_entries[] | select(.value) | .key' "$settings")
 
     if [[ "$UPDATE_CLAUDE" == "true" ]]; then
-        claude plugin marketplace update >/dev/null 2>&1 || true
+        claude_or_warn "update Claude marketplaces" plugin marketplace update
         # Every installed plugin, enabled or not. A disabled one is still
         # installed, and pinning it to an old version just hides the skew
-        # until the day it's enabled; updating it changes no session.
-        # shellcheck disable=SC2016  # $1 and $2 are sh -c's, not ours
-        claude plugin list --json 2>/dev/null |
+        # until the day it's enabled; updating it changes no session. Each
+        # failed update prints "<id>: <last line of its output>".
+        local failures line
+        # shellcheck disable=SC2016  # $1, $2 and $out are sh -c's, not ours
+        failures="$(claude plugin list --json |
             jq -r '.[] | "\(.id) \(.scope)"' |
-            xargs -P 8 -L 1 sh -c 'claude plugin update --scope "$2" "$1" >/dev/null 2>&1' _ || true
-    fi
-}
-
-remove_legacy_codex_profile() {
-    local profile="$HOME/.codex/dotfiles.config.toml"
-    local old_target="$DOTFILES_DIR/codex/config.toml"
-
-    if [[ -L "$profile" && "$(readlink "$profile")" == "$old_target" ]]; then
-        rm "$profile"
-        info "Removed obsolete Codex dotfiles profile link"
-    elif [[ -e "$profile" || -L "$profile" ]]; then
-        warn "$profile is not the legacy dotfiles link, leaving it alone"
+            xargs -P 8 -L 1 sh -c 'out=$(claude plugin update --scope "$2" "$1" 2>&1) || printf "%s: %s\n" "$1" "$(printf "%s\n" "$out" | tail -n 1)"' _)" ||
+            warn "couldn't list installed Claude plugins"
+        while IFS= read -r line; do
+            [[ -z "$line" ]] || warn "couldn't update Claude plugin $line"
+        done <<<"$failures"
     fi
 }
 
 sync_codex_skills() {
     local claude_skills="$HOME/.claude/plugins/marketplaces/ben/skills"
     local agent_skills="$HOME/.agents/skills"
-    local legacy_codex_skills="$HOME/.codex/skills"
 
     if [[ ! -d "$claude_skills" ]]; then
         warn "ben marketplace skills missing at $claude_skills"
@@ -145,19 +146,6 @@ sync_codex_skills() {
         fi
     done
 
-    # Migrate links made by the previous implementation. Codex owns everything
-    # else in ~/.codex/skills, especially its generated .system directory.
-    if [[ -d "$legacy_codex_skills" ]]; then
-        for existing in "$legacy_codex_skills"/*; do
-            [[ -L "$existing" ]] || continue
-            local target
-            target="$(readlink "$existing")"
-            if [[ "$target" == "$claude_skills"/* ]]; then
-                rm "$existing"
-            fi
-        done
-    fi
-
     info "Exposed Claude personal skills to Codex and agy in $agent_skills"
 }
 
@@ -175,6 +163,5 @@ link_agy_skills() {
 }
 
 sync_claude_plugins
-remove_legacy_codex_profile
 sync_codex_skills
 link_agy_skills
