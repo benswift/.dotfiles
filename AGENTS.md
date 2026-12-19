@@ -13,6 +13,7 @@ repeat what the scripts already document.
 
 - modern, zsh-only (no bash configs)
 - cross-platform: macOS (Apple Silicon) and Linux
+- test a macOS-side change on watson over ssh (`ssh watson`), which is always on
 - mise-first for tool version management
 - native package managers: Homebrew on macOS only, apt/dnf/etc on Linux (no
   Linuxbrew)
