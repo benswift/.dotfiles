@@ -9,11 +9,15 @@ from __future__ import annotations
 
 import ast
 import base64
+import importlib.util
+import json
 import os
 import re
 import socket
+import struct
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -224,6 +228,105 @@ def test_wifi_and_tailscale_values_stay_data(tmp_path: Path, public_key: Path) -
     assert files["/etc/kiosk-tailscale-authkey"] == key
     assert key not in files["/usr/local/bin/kiosk-tailscale"]
     assert ["/usr/local/bin/kiosk-tailscale"] in data["runcmd"]
+
+
+def load_watchdog():
+    path = SCRIPT.parent.parent / "lib/kiosk/kiosk-watchdog.py"
+    spec = importlib.util.spec_from_file_location("kiosk_watchdog", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def read_exactly(conn: socket.socket, n: int) -> bytes:
+    data = b""
+    while len(data) < n:
+        chunk = conn.recv(n - len(data))
+        assert chunk, "client closed the socket early"
+        data += chunk
+    return data
+
+
+def server_frame(payload: bytes) -> bytes:
+    """An unmasked server-to-client text frame."""
+    if len(payload) < 126:
+        return bytes([0x81, len(payload)]) + payload
+    return bytes([0x81, 126]) + struct.pack(">H", len(payload)) + payload
+
+
+class StubDevTools:
+    """One-connection websocket server that answers Runtime.evaluate."""
+
+    def __init__(self, status: str, value: int) -> None:
+        self.status = status
+        self.value = value
+        self.request = b""
+        self.command: dict | None = None
+        self.masked = False
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.port = self.listener.getsockname()[1]
+        self.thread = threading.Thread(target=self.serve, daemon=True)
+        self.thread.start()
+
+    def serve(self) -> None:
+        conn, _ = self.listener.accept()
+        with conn:
+            while b"\r\n\r\n" not in self.request:
+                self.request += conn.recv(4096)
+            conn.sendall(f"HTTP/1.1 {self.status}\r\n\r\n".encode())
+            if not self.status.startswith("101"):
+                return
+            header = read_exactly(conn, 2)
+            self.masked = bool(header[1] & 0x80)
+            length = header[1] & 0x7F
+            if length == 126:
+                length = struct.unpack(">H", read_exactly(conn, 2))[0]
+            mask = read_exactly(conn, 4)
+            payload = bytes(
+                b ^ mask[i % 4] for i, b in enumerate(read_exactly(conn, length))
+            )
+            self.command = json.loads(payload)
+            # An unrelated event first, long enough to need the 16-bit length.
+            event = {"method": "Page.frameNavigated", "pad": "x" * 300}
+            conn.sendall(server_frame(json.dumps(event).encode()))
+            reply = {"id": 1, "result": {"result": {"value": self.value}}}
+            conn.sendall(server_frame(json.dumps(reply).encode()))
+
+    def close(self) -> None:
+        self.thread.join(timeout=5)
+        self.listener.close()
+
+
+@pytest.mark.parametrize(("value", "expected"), [(2, True), (3, False)])
+def test_watchdog_websocket_client_evaluates_in_page(
+    value: int, expected: bool
+) -> None:
+    server = StubDevTools("101 Switching Protocols", value)
+    try:
+        answers = load_watchdog().renderer_answers(
+            f"ws://127.0.0.1:{server.port}/devtools/page/abc"
+        )
+    finally:
+        server.close()
+    assert answers is expected
+    assert b"GET /devtools/page/abc HTTP/1.1" in server.request
+    assert b"Upgrade: websocket" in server.request
+    assert server.masked
+    assert server.command is not None
+    assert server.command["method"] == "Runtime.evaluate"
+    assert server.command["params"]["expression"] == "1 + 1"
+
+
+def test_watchdog_websocket_client_rejects_a_refused_upgrade() -> None:
+    server = StubDevTools("403 Forbidden", 2)
+    try:
+        answers = load_watchdog().renderer_answers(
+            f"ws://127.0.0.1:{server.port}/devtools/page/abc"
+        )
+    finally:
+        server.close()
+    assert answers is False
 
 
 @pytest.mark.parametrize("target", ["pi", "wyse"])
