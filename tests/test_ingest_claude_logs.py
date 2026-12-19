@@ -88,6 +88,23 @@ def test_host_without_heartbeat_falls_back_to_newest_session(home: Path) -> None
     assert f"oldhost (newest session {OLD})" in result.stderr
 
 
+def test_host_directory_with_old_heartbeat_and_no_sessions_is_stale(
+    home: Path,
+) -> None:
+    (home / "claude-logs" / "ghost").mkdir()
+    beat(home, "ghost", time.time() - 30 * 86400)
+    result = ingest(home)
+    assert result.returncode != 0
+    assert "ghost (last ship" in result.stderr
+
+
+def test_host_directory_that_never_shipped_is_stale(home: Path) -> None:
+    (home / "codex-logs" / "newbox").mkdir(parents=True)
+    result = ingest(home)
+    assert result.returncode != 0
+    assert "newbox (no heartbeat and no dated session)" in result.stderr
+
+
 def interactive_by_file(home: Path) -> dict[str, int | None]:
     with sqlite3.connect(home / "claude-logs" / "analytics.db") as conn:
         rows = conn.execute("SELECT file_path, interactive FROM sessions")
