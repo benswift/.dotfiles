@@ -25,49 +25,42 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v10.3.2
-        with:
-          enable-cache: false
-      - name: Install verified shfmt release
-        run: |
-          curl -fsSL https://github.com/mvdan/sh/releases/download/v3.14.1/shfmt_v3.14.1_linux_amd64 -o "$RUNNER_TEMP/shfmt"
-          echo "76e77641faa025814b77f153b29796b8e6fa2fca03e0c76a691608b86c7ea7bf  $RUNNER_TEMP/shfmt" | sha256sum --check
-          chmod +x "$RUNNER_TEMP/shfmt"
+      # Every tool the checks run, at the versions mise.lock fixes.
+      - uses: jdx/mise-action@v5.6.2
       - name: Lint and check formatting of Python and shell scripts
         # shellcheck: every tracked file with a sh or bash shebang. shfmt finds
         # its own files, by extension or shebang, zsh included.
         run: |
-          uvx ruff check .
-          uvx ruff format --check .
+          ruff check .
+          ruff format --check .
           git ls-files -z |
             xargs -0 awk 'FNR == 1 && /^#!.*(\/(ba)?sh|env (ba)?sh)( |$)/ { print FILENAME } { nextfile }' |
             xargs -d '\n' shellcheck -x
-          "$RUNNER_TEMP/shfmt" -i 4 -d .
+          shfmt -i 4 -d .
       - name: Type-check the uv scripts
-        # Each script is checked against its own environment. ty is pinned
-        # because its diagnostics still change between 0.0.x releases.
+        # Each script is checked against its own environment.
         run: |
           grep -rl '^#!/usr/bin/env -S uv run' bin lib scripts tests | sort |
             while IFS= read -r script; do
               uv sync --quiet --script "$script"
-              uvx ty@0.0.111 check --quiet --error-on-warning \
+              ty check --quiet --error-on-warning \
                 --python "$(uv python find --script "$script")" "$script"
             done
           # The Python that isn't a uv script: the kiosk's own helpers
           # (standard library only), and two that borrow a script's
           # environment, the mirrors' shared package and the tests' conftest.
-          uvx ty@0.0.111 check --quiet --error-on-warning \
+          ty check --quiet --error-on-warning \
             lib/kiosk/kiosk-watchdog.py lib/kiosk/serve.py
-          uvx ty@0.0.111 check --quiet --error-on-warning \
+          ty check --quiet --error-on-warning \
             --python "$(uv python find --script bin/policy-library-sync)" lib/vault-mirror
-          uvx ty@0.0.111 check --quiet --error-on-warning \
+          ty check --quiet --error-on-warning \
             --python "$(uv python find --script tests/test_dotfiles.py)" tests/conftest.py
       - name: Install converters
-        # policy-library-sync's tests run pandoc and pdftotext.
-        run: sudo apt-get update && sudo apt-get install -y pandoc poppler-utils
+        # The mirrors' tests run pdftotext; pandoc comes from mise.
+        run: sudo apt-get update && sudo apt-get install -y poppler-utils
       - name: Test portable tools
-        # The editors need their locally built grammars and formatters, and
-        # wiz comes from a private repo, so their integration suites stay local.
+        # The editor needs its locally built grammars, and wiz comes from a
+        # private repo, so their integration suites stay local.
         run: >-
           uv run --no-project --with pytest --with pytest-xdist --with lxml
           --with typer --with pyyaml --with-editable lib/vault-mirror
@@ -81,9 +74,8 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v10.3.2
-        with:
-          enable-cache: false
+      # Every tool the checks run, at the versions mise.lock fixes.
+      - uses: jdx/mise-action@v5.6.2
       - run: uv run --script scripts/audit-locks.py
       # Fails when actions.lock is out of step with the workflows, or a locked
       # commit no longer matches its tag. Refresh it with `gh actions-lock`.
@@ -96,10 +88,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Install verified Gitleaks release
-        run: |
-          curl -fsSL https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o "$RUNNER_TEMP/gitleaks.tar.gz"
-          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum --check
-          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
+      - uses: jdx/mise-action@v5.6.2
       - name: Scan full history with redacted output
-        run: '"$RUNNER_TEMP/gitleaks" git --log-opts="--all --full-history" --redact --no-banner .'
+        run: gitleaks git --log-opts="--all --full-history" --redact --no-banner .

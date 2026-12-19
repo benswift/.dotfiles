@@ -1,0 +1,13 @@
+# The tools this repo's checks run, for CI (.github/workflows/security.yml) and
+# for a shell in this checkout. mise.lock fixes the versions, so a lint or type
+# error is the same on every machine; `mise-bump` takes updates. What the
+# machine itself runs is mise/config.toml.
+[tools]
+uv = "latest"
+ruff = "latest"
+ty = "latest"
+shfmt = "latest"
+shellcheck = "latest"
+gitleaks = "latest"
+# The mirrors' tests convert with it; apt's is too old for the typst writer.
+pandoc = "latest"

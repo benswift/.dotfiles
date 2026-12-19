@@ -91,6 +91,9 @@ gitu = "latest"
 "github:openclaw/imsg" = { version = "0.15.10", os = ["macos"] }
 
 [settings]
+# The checkout's own mise.toml (its CI tools), so no machine has to be told to
+# trust it.
+trusted_config_paths = ["~/.dotfiles"]
 idiomatic_version_file_enable_tools = []
 # A release must be this old before any machine installs it, so a compromised
 # one has time to be pulled. Exact pins above are unaffected once installed.

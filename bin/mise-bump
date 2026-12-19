@@ -8,7 +8,8 @@
 #
 # Usage: mise-bump [DIR...]
 #   DIR is a directory holding a committed mise.lock. With none, every
-#   committed mise.lock under ~/projects, except ~/projects/archive.
+#   committed mise.lock under ~/projects, except ~/projects/archive, and the
+#   dotfiles' own.
 #
 # Locking a conda: tool (Ghostscript) from Linux needs CONDA_OVERRIDE_OSX, which
 # zshenv sets.
@@ -25,8 +26,11 @@ lock_dirs() {
         printf '%s\n' "$@"
         return
     fi
-    find "$HOME/projects" -maxdepth 4 -name mise.lock \
-        -not -path '*/node_modules/*' -not -path "$HOME/projects/archive/*" |
+    {
+        find "$HOME/projects" -maxdepth 4 -name mise.lock \
+            -not -path '*/node_modules/*' -not -path "$HOME/projects/archive/*"
+        echo "$HOME/.dotfiles/mise.lock"
+    } |
         while read -r lock; do
             git -C "$(dirname "$lock")" ls-files --error-unmatch mise.lock >/dev/null 2>&1 &&
                 dirname "$lock"

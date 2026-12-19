@@ -119,9 +119,9 @@ build_staged() {
     info "Building $NAME $version"
     (cd "$SRC" && CGO_ENABLED=0 mise exec -- go build -trimpath \
         -ldflags "-s -w -X main.version=$version" -o "$stage/$NAME" .) || {
-        error "$NAME doesn't build at ${rev:0:10}; $BIN is unchanged"
-        return 1
-    }
+            error "$NAME doesn't build at ${rev:0:10}; $BIN is unchanged"
+            return 1
+        }
     if [[ "$RUN_TESTS" == true ]]; then
         info "Testing $NAME $version"
         # wiz-tui's tests run the engine just installed, whatever the PATH says.
