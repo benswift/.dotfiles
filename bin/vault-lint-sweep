@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.12"
-# dependencies = []
+# dependencies = ["pyyaml"]
 # ///
 """vault-lint-sweep: the deterministic half of the vault lint.
 
@@ -69,6 +69,8 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
+
+import yaml
 
 VAULTS = ["anu", "ben", "hdr", "lx", "queritas"]
 BULK_TYPES = {"event", "archive", "mail", "workflow", "request"}
@@ -219,9 +221,11 @@ def load(vaults: list[str]) -> list[Record]:
 
 
 def links_out(vault: str) -> set[str]:
-    text = (Path(wiz("path", vault).strip()) / "mdbase.yaml").read_text()
-    m = re.search(r"^links_out:\s*\[([^\]]*)\]", text, re.MULTILINE)
-    return {vault} | ({s.strip() for s in m.group(1).split(",")} if m else set())
+    config = yaml.safe_load(
+        (Path(wiz("path", vault).strip()) / "mdbase.yaml").read_text()
+    )
+    listed = config.get("links_out") if isinstance(config, dict) else None
+    return {vault} | ({str(s) for s in listed} if isinstance(listed, list) else set())
 
 
 def changed(vault: str, days: int) -> tuple[set[str], set[str]]:
@@ -424,14 +428,17 @@ def stale_claims(focus: list[Record], quiet: set[str], today: date) -> list[Cand
             if not PENDING.search(line):
                 continue
             for m in DATE_IN_TEXT.finditer(line):
-                if m.group(1):
-                    d = date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
-                else:
-                    d = date(
-                        int(m.group(6)),
-                        [x[:3] for x in MONTHS].index(m.group(5).lower()[:3]) + 1,
-                        int(m.group(4)),
-                    )
+                try:
+                    if m.group(1):
+                        d = date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+                    else:
+                        d = date(
+                            int(m.group(6)),
+                            [x[:3] for x in MONTHS].index(m.group(5).lower()[:3]) + 1,
+                            int(m.group(4)),
+                        )
+                except ValueError:
+                    continue
                 if d < today:
                     cands.append(
                         Candidate(

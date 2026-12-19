@@ -70,6 +70,7 @@ COPY = (
 OLD = {
     "people/ann-lee.md": "---\ntitle: Ann Lee\n---\n\nColleague.\n",
     "notes/2020-01-01-demo.md": "---\ntitle: Demo plans\n---\n\nThe demo is planned for 2020-02-01.\n",
+    "notes/2020-01-02-typos.md": "---\ntitle: Typos\n---\n\nThe move is planned for 31 Feb 2026 or 2026-13-01.\n",
 }
 NEW = {
     "notes/2026-01-02-meeting.md": "---\ntitle: Meeting\n---\n\nMet Ann Lee about the plan.\n",
@@ -201,3 +202,40 @@ def test_each_part_prints_only_its_own_sections(run_sweep: Sweep) -> None:
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q", "-n", "auto"]))
+
+
+def test_skips_a_date_that_does_not_exist(sweep: str) -> None:
+    stale = section(sweep, "Stale claims")
+    assert "2020-01-01-demo.md" in stale
+    assert "2020-01-02-typos.md" not in stale
+
+
+def test_reads_links_out_written_as_a_block_list(
+    run_sweep: Sweep, tmp_path: Path
+) -> None:
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": str(tmp_path / "gitconfig")}
+    other = tmp_path / "ben"
+    shutil.copytree(tmp_path / "anu" / "_types", other / "_types")
+    (other / "mdbase.yaml").write_text("format: 1\nname: ben\ndefault_role: anyone\n")
+    (other / "people").mkdir()
+    (other / "people" / "bea-cho.md").write_text(
+        "---\ntitle: Bea Cho\n---\n\nFriend.\n"
+    )
+    run(env, "git", "init", "-q", str(other))
+    run(env, "git", "-C", str(other), "add", ".")
+    run(env, "git", "-C", str(other), "commit", "-q", "-m", "x")
+    with (tmp_path / "vaults.toml").open("a") as f:
+        f.write(f'ben = "{other}"\n')
+    anu = tmp_path / "anu"
+    (anu / "notes" / "2026-01-10-bea.md").write_text(
+        "---\ntitle: Bea\n---\n\nMet Bea Cho today.\n"
+    )
+    (anu / "mdbase.yaml").write_text(
+        "format: 1\nname: anu\ndefault_role: anyone\nlinks_out:\n  - ben\n"
+    )
+    run(env, "git", "-C", str(anu), "add", ".")
+    run(env, "git", "-C", str(anu), "commit", "-q", "-m", "y")
+    out = run_sweep("--vault", "ben", "--part", "tidy")
+    assert "anu:notes/2026-01-10-bea.md` names Bea Cho" in section(
+        out, "Unlinked names"
+    )
