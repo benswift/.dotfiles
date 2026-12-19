@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# turn-notify AGENT {start|stop} --- agent lifecycle hook: send a Pushover
+# notification when a long turn ends. AGENT is `claude` or `codex`.
+#
+# UserPromptSubmit calls `start`; Stop calls `stop`. Both receive the hook
+# payload as JSON on stdin. `start` writes the epoch time to a stamp file in
+# $TMPDIR (default /tmp), named by session id; `stop` reads and removes it and
+# notifies when the elapsed time reaches the threshold (default 300s; override
+# with CLAUDE_NOTIFY_THRESHOLD or CODEX_NOTIFY_THRESHOLD). Notifications are
+# tagged "host:project", the project being the payload's cwd basename.
+#
+# Per-agent differences: Codex stamps by turn_id when the payload has one, so
+# concurrent turns in one session stay distinct; Claude adds the transcript's
+# latest ai-title to the message.
+#
+# A hook that exits non-zero surfaces as an error inside the agent, so a
+# failed notification is reported on stderr and the hook still exits 0.
+
+set -euo pipefail
+
+agent="${1:-}"
+cmd="${2:-}"
+
+case "$agent" in
+claude)
+    label="Claude"
+    threshold_seconds="${CLAUDE_NOTIFY_THRESHOLD:-300}"
+    ;;
+codex)
+    label="Codex"
+    threshold_seconds="${CODEX_NOTIFY_THRESHOLD:-300}"
+    ;;
+*)
+    echo "Usage: $(basename "$0") {claude|codex} {start|stop}" >&2
+    exit 1
+    ;;
+esac
+case "$cmd" in
+start | stop) ;;
+*)
+    echo "Usage: $(basename "$0") {claude|codex} {start|stop}" >&2
+    exit 1
+    ;;
+esac
+
+stamp_dir="${TMPDIR:-/tmp}"
+
+input=$(cat)
+sid=$(jq -r '.session_id // empty' <<<"$input")
+[[ -n "$sid" ]] || exit 0
+
+stamp_id="$sid"
+if [[ "$agent" == codex ]]; then
+    turn_id=$(jq -r '.turn_id // empty' <<<"$input")
+    stamp_id="${turn_id:-$sid}"
+fi
+stamp_file="$stamp_dir/$agent-turn-$stamp_id"
+
+if [[ "$cmd" == start ]]; then
+    date +%s >"$stamp_file"
+    exit 0
+fi
+
+[[ -f "$stamp_file" ]] || exit 0
+start=$(<"$stamp_file")
+rm -f "$stamp_file"
+[[ "$start" =~ ^[0-9]+$ ]] || exit 0
+elapsed=$(($(date +%s) - start))
+((elapsed >= threshold_seconds)) || exit 0
+
+cwd=$(jq -r '.cwd // empty' <<<"$input")
+proj="${cwd##*/}"
+[[ -n "$proj" ]] || proj="?"
+
+msg=$(printf 'Turn finished in %dm %02ds' $((elapsed / 60)) $((elapsed % 60)))
+if [[ "$agent" == claude ]]; then
+    transcript=$(jq -r '.transcript_path // empty' <<<"$input")
+    if [[ -n "$transcript" && -f "$transcript" ]]; then
+        title=$(jq -r 'select(.type=="ai-title") | .aiTitle' "$transcript" 2>/dev/null | tail -n1 || true)
+        [[ -z "$title" ]] || msg="${msg}"$'\n'"${title}"
+    fi
+fi
+
+if ! printf '%s\n' "$msg" | notify-pushover --title "$label done: $(hostname -s):$proj"; then
+    echo "turn-notify: notify-pushover failed" >&2
+fi

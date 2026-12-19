@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.dotfiles/bin/codex-turn-notify start",
+            "command": "$HOME/.dotfiles/bin/turn-notify codex start",
             "timeout": 5
           }
         ]
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.dotfiles/bin/codex-turn-notify stop",
+            "command": "$HOME/.dotfiles/bin/turn-notify codex stop",
             "timeout": 15
           }
         ]
