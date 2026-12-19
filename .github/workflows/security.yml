@@ -10,6 +10,11 @@ on:
 permissions:
   contents: read
 
+# mise also reads mise/config.toml in a checkout as project config, and that
+# one is the machine's whole tool list. CI wants only mise.toml's tools.
+env:
+  MISE_IGNORED_CONFIG_PATHS: ${{ github.workspace }}/mise/config.toml
+
 concurrency:
   group: security-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
