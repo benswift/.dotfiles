@@ -5,6 +5,9 @@
 #
 # [tool.uv.sources]
 # vault-mirror = { path = "../lib/vault-mirror", editable = true }
+#
+# [tool.uv]
+# exclude-newer = "7 days"
 # ///
 """Mirror the ANU Policy Library (policies.anu.edu.au/ppl) into a wiz vault.
 

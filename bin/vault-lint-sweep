@@ -2,6 +2,9 @@
 # /// script
 # requires-python = ">=3.12"
 # dependencies = ["pyyaml"]
+#
+# [tool.uv]
+# exclude-newer = "7 days"
 # ///
 """vault-lint-sweep: the deterministic half of the vault lint.
 

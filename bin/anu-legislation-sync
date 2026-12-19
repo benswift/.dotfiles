@@ -5,6 +5,9 @@
 #
 # [tool.uv.sources]
 # vault-mirror = { path = "../lib/vault-mirror", editable = true }
+#
+# [tool.uv]
+# exclude-newer = "7 days"
 # ///
 """Mirror the legislation ANU lists into the anu-policy vault's legislation/.
 

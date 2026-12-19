@@ -2,6 +2,9 @@
 # /// script
 # requires-python = ">=3.12,<3.14"
 # dependencies = ["httpx", "typer"]
+#
+# [tool.uv]
+# exclude-newer = "7 days"
 # ///
 """CLI for the Semantic Scholar API.
 

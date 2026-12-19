@@ -2,6 +2,9 @@
 # /// script
 # requires-python = ">=3.12"
 # dependencies = ["psutil", "rich"]
+#
+# [tool.uv]
+# exclude-newer = "7 days"
 # ///
 
 import os

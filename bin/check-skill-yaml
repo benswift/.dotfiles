@@ -2,6 +2,9 @@
 # /// script
 # requires-python = ">=3.12"
 # dependencies = ["pyyaml"]
+#
+# [tool.uv]
+# exclude-newer = "7 days"
 # ///
 """Check that every SKILL.md's front matter parses as YAML; run by dotfiles doctor.
 

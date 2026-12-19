@@ -43,6 +43,17 @@ def test_every_uv_script_is_locked() -> None:
     assert not missing, f"run `uv lock --script` for: {missing}"
 
 
+def test_every_uv_script_waits_out_new_releases() -> None:
+    """A release must be a week old before a lock takes it, so a compromised
+    one has time to be pulled."""
+    hasty = [
+        s
+        for s in uv_scripts()
+        if '# exclude-newer = "7 days"' not in (REPO / s).read_text()
+    ]
+    assert not hasty, f"add [tool.uv] exclude-newer to the metadata of: {hasty}"
+
+
 def test_every_lock_has_a_uv_script() -> None:
     orphans = [
         f"bin/{p.name}"

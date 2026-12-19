@@ -2,6 +2,9 @@
 # /// script
 # requires-python = ">=3.12"
 # dependencies = []
+#
+# [tool.uv]
+# exclude-newer = "7 days"
 # ///
 """Summarise every shipped agent session into ~/claude-logs/analytics.db.
 

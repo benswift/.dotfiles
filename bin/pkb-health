@@ -2,6 +2,9 @@
 # /// script
 # requires-python = ">=3.12"
 # dependencies = []
+#
+# [tool.uv]
+# exclude-newer = "7 days"
 # ///
 """pkb-health: are the other scheduled jobs alive, and are the hosts up?
 

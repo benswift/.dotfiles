@@ -2,6 +2,9 @@
 # /// script
 # requires-python = ">=3.12"
 # dependencies = ["httpx", "typer"]
+#
+# [tool.uv]
+# exclude-newer = "7 days"
 # ///
 """Check a draft against Pangram's AI-text detector.
 

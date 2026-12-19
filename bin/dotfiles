@@ -2,6 +2,9 @@
 # /// script
 # requires-python = ">=3.12"
 # dependencies = []
+#
+# [tool.uv]
+# exclude-newer = "7 days"
 # ///
 """dotfiles: put this checkout's config in place on a machine, and check it.
 

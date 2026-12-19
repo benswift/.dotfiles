@@ -4,6 +4,9 @@
 # # lxml-stubs isn't needed at runtime, but scripts have no dev-dep group and
 # # without it ty can't see into the lxml.etree C extension
 # dependencies = ["lxml>=5.0", "lxml-stubs", "typer>=0.12"]
+#
+# [tool.uv]
+# exclude-newer = "7 days"
 # ///
 """Validate SVG illustrations: well-formedness + design invariants.
 
