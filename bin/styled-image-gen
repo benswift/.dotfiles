@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.12,<3.14"
-# dependencies = ["httpx", "typer", "pillow>=11.2"]
+# dependencies = ["httpx", "typer", "pillow>=11.3"]
 # ///
 """Generate styled images using various models via Replicate API.
 
@@ -33,7 +33,6 @@ import datetime
 import io
 import os
 import re
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -146,11 +145,8 @@ AVIF_QUALITY = 60
 
 
 def convert_to_avif(jpg_path: Path, avif_path: Path) -> None:
-    subprocess.run(
-        ["avifenc", "-q", str(AVIF_QUALITY), str(jpg_path), str(avif_path)],
-        check=True,
-        capture_output=True,
-    )
+    with Image.open(jpg_path) as image:
+        image.save(avif_path, quality=AVIF_QUALITY)
     jpg_path.unlink()
 
 
@@ -434,7 +430,7 @@ def _main_impl(
 
       styled-image-gen "sunrise over a misty valley" --resolution 2K
 
-      styled-image-gen "studio portrait" --model flux --input-image ref.jpg
+      styled-image-gen "studio portrait" --model seedream --input-image ref.jpg
 
       styled-image-gen "abstract pattern" --input-image refs/a.jpg --input-image refs/b.jpg
     """
@@ -476,15 +472,15 @@ def _main_impl(
     )
 
     if model == "recraft":
-        output_format = "svg"
+        final_format = "svg"
     else:
-        output_format = "jpg" if jpg else "avif"
+        final_format = "jpg" if jpg else "avif"
     filename = output_filename if output_filename else slugify(prompt)
 
     print(f"Model: {MODELS[model]} ({model})")
     print(f"Aspect ratio: {aspect_ratio}")
     print(f"Resolution: {resolution}")
-    print(f"Format: {output_format}")
+    print(f"Format: {final_format}")
     print(f"Safety filter: {safety_filter_level}")
     if all_input_images:
         print(f"Input images: {', '.join(str(p) for p in all_input_images)}")
@@ -494,8 +490,10 @@ def _main_impl(
 
     print(f"Prompt: {prompt}")
 
-    try:
-        downloaded_path = generate_image(
+    def generate(model: str) -> Path:
+        # The download is always a JPG (PNG or SVG where the model dictates);
+        # --jpg only decides whether it is then converted to AVIF.
+        return generate_image(
             model,
             prompt,
             target_dir,
@@ -510,27 +508,16 @@ def _main_impl(
             thinking_level,
             transparent_background,
         )
+
+    try:
+        downloaded_path = generate(model)
     except (ReplicateError, httpx.HTTPError) as e:
         if not fallback_model or not is_transient(e):
             raise
         warn(f"{e}\n{model} is unavailable; falling back to {fallback_model}")
         model = fallback_model
         print(f"Model: {MODELS[model]} ({model})")
-        downloaded_path = generate_image(
-            model,
-            prompt,
-            target_dir,
-            filename,
-            http,
-            aspect_ratio,
-            resolution,
-            "jpg",
-            safety_filter_level,
-            all_input_images if all_input_images else None,
-            retries,
-            thinking_level,
-            transparent_background,
-        )
+        downloaded_path = generate(model)
 
     final_path = downloaded_path
     if not jpg:
@@ -558,11 +545,7 @@ if __name__ == "__main__":
     except ValueError as e:
         error_exit(str(e))
     except FileNotFoundError as e:
-        if "avifenc" in str(e):
-            error_exit("avifenc not found. Install with: brew install libavif")
         error_exit(f"File not found: {e}")
-    except subprocess.CalledProcessError as e:
-        error_exit(f"AVIF conversion failed: {e.stderr.decode() if e.stderr else e}")
     except OSError as e:
         error_exit(f"File operation failed: {e}")
     except httpx.HTTPError as e:

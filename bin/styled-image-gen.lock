@@ -5,7 +5,7 @@ requires-python = ">=3.12, <3.14"
 [manifest]
 requirements = [
     { name = "httpx" },
-    { name = "pillow", specifier = ">=11.2" },
+    { name = "pillow", specifier = ">=11.3" },
     { name = "typer" },
 ]
 
