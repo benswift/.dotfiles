@@ -501,12 +501,14 @@ name = "vault-mirror"
 version = "0.0.0"
 source = { editable = "../lib/vault-mirror" }
 dependencies = [
+    { name = "beautifulsoup4" },
     { name = "httpx" },
     { name = "pyyaml" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "beautifulsoup4" },
     { name = "httpx" },
     { name = "pyyaml" },
 ]

@@ -12,9 +12,11 @@ an edit here reaches every mirror at its next run.
 
 import re
 import shutil
+import subprocess
 import time
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -49,6 +51,38 @@ def norm_title(title: str) -> str:
     text = re.sub(r"^\s*the\s+", "", text)
     text = re.sub(r"^australian national university \(([^)]*)\)", r"\1", text)
     return " ".join(re.sub(r"[^a-z0-9]+", " ", text).split())
+
+
+YEARED = re.compile(r"(.*\D) (\d{4})")
+
+
+def find_title(titles: Mapping[str, str], cited: str) -> str | None:
+    """The value held for a cited title, where `titles` maps norm_title to it.
+
+    A title that matches nothing except under an earlier year cites the
+    predecessor of the one record of that name, so it finds that record.
+    """
+    name = norm_title(cited)
+    if name in titles:
+        return titles[name]
+    if match := YEARED.fullmatch(name):
+        later = [
+            value
+            for title, value in titles.items()
+            if (other := YEARED.fullmatch(title))
+            and other.group(1) == match.group(1)
+            and other.group(2) > match.group(2)
+        ]
+        if len(later) == 1:
+            return later[0]
+    return None
+
+
+def join_lines(lines: Iterable[str]) -> str:
+    """The lines with trailing space removed, each run of blank lines cut to
+    one and the ends trimmed. No newline ends the result."""
+    text = "\n".join(line.rstrip() for line in lines)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
 def unique(items: Iterable[str]) -> list[str]:
@@ -136,6 +170,15 @@ def record_text(frontmatter: dict[str, object], body: str) -> str:
     return f"---\n{fm}---\n\n{body}"
 
 
+def read_frontmatter(path: Path) -> dict[str, object]:
+    """A record's frontmatter; empty if it has none."""
+    text = path.read_text(encoding="utf-8")
+    if not text.startswith("---\n"):
+        return {}
+    data = yaml.safe_load(text.split("---\n", 2)[1])
+    return data if isinstance(data, dict) else {}
+
+
 def write_tree(
     vault: Path, files: dict[str, bytes], roots: Iterable[str]
 ) -> tuple[int, int]:
@@ -167,7 +210,36 @@ def write_tree(
     return written, removed
 
 
+# Converting --------------------------------------------------------------------
+
+
+def pandoc(data: bytes, source: str, to: str = "gfm") -> str:
+    """`data`, in pandoc's `source` format, as `to` text without line wrapping."""
+    return subprocess.run(
+        ["pandoc", "-f", source, "-t", to, "--wrap=none"],
+        input=data,
+        check=True,
+        capture_output=True,
+    ).stdout.decode()
+
+
+def pandoc_gfm(html: str, to: str = "gfm") -> str:
+    """HTML as GitHub-flavoured Markdown (or another `to` variant of it)."""
+    return pandoc(html.encode(), "html", to)
+
+
+def pdf_lines(data: bytes) -> list[str]:
+    """A PDF's text in `pdftotext -layout` form, one string per line, with each
+    page break a line break."""
+    text = subprocess.run(
+        ["pdftotext", "-layout", "-", "-"], input=data, check=True, capture_output=True
+    ).stdout.decode("utf-8", errors="replace")
+    return text.replace("\f", "\n").splitlines()
+
+
 # Fetching ----------------------------------------------------------------------
+
+BACKOFF = (2.0, 5.0, 15.0)  # seconds to wait before each repeat of a request
 
 
 def require(*tools: str) -> None:
@@ -177,31 +249,152 @@ def require(*tools: str) -> None:
             raise SystemExit(f"{tool} is not on the PATH")
 
 
+@dataclass(frozen=True)
+class Fetched:
+    body: bytes
+    headers: dict[str, str] = field(default_factory=dict)  # lower-case names
+
+
+def not_found(response: httpx.Response) -> bool:
+    return response.status_code == 404
+
+
+def write_atomically(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_name(path.name + ".partial")
+    partial.write_bytes(data)
+    partial.replace(path)
+
+
+class Cache:
+    """Responses kept in a folder under their keys, for a test or a development
+    run to stand in for the source. With no folder, nothing is kept.
+
+    An entry is the body at `key`, and beside it either `key.404` (the source
+    has nothing there) or, when headers are kept, `key.headers` (one `name:
+    value` line each). The sidecar is written after the body, so an entry that
+    lacks a header the caller needs is read as missing and made again.
+    """
+
+    def __init__(self, root: Path | None) -> None:
+        self.root = root
+
+    def through(
+        self,
+        key: str,
+        produce: Callable[[], Fetched | None],
+        headers: Sequence[str] = (),
+    ) -> Fetched | None:
+        """The entry under `key`, or what `produce` gives (None for nothing
+        there), kept for next time. `headers` are the names the caller reads."""
+        if self.root is None:
+            return produce()
+        body = self.root / key
+        absent = body.with_name(body.name + ".404")
+        sidecar = body.with_name(body.name + ".headers")
+        if absent.exists():
+            return None
+        if body.exists():
+            kept = {}
+            if sidecar.exists():
+                kept = dict(
+                    line.split(": ", 1)
+                    for line in sidecar.read_text().splitlines()
+                    if ": " in line
+                )
+            if all(name in kept for name in headers):
+                return Fetched(body.read_bytes(), kept)
+        found = produce()
+        if found is None:
+            body.parent.mkdir(parents=True, exist_ok=True)
+            absent.touch()
+            return None
+        write_atomically(body, found.body)
+        if headers:
+            lines = "".join(f"{k}: {v}\n" for k, v in found.headers.items())
+            write_atomically(sidecar, lines.encode())
+        return found
+
+
 class Fetcher:
-    """GETs as `agent`, `delay` seconds apart. With a cache folder, a response
-    is kept under its key and read from there next time, which is how a test
-    or a development run stands in for the source."""
+    """GETs as `agent`, `delay` seconds apart, through a Cache.
+
+    A request that fails in transit (a connection error or timeout) or draws a
+    429 or a 5xx status is repeated after each pause in `backoff`; the last
+    failure is raised.
+    """
 
     def __init__(
-        self, agent: str, cache: Path | None, delay: float, timeout: float = 120
+        self,
+        agent: str,
+        cache: Path | None,
+        delay: float,
+        timeout: float = 120,
+        *,
+        backoff: Sequence[float] = BACKOFF,
+        sleep: Callable[[float], None] = time.sleep,
+        transport: httpx.BaseTransport | None = None,
     ) -> None:
-        self.cache = cache
+        self.cache = Cache(cache)
         self.delay = delay
+        self.backoff = backoff
+        self.sleep = sleep
         self.client = httpx.Client(
             headers={"User-Agent": agent},
             follow_redirects=True,
             timeout=timeout,
-            transport=httpx.HTTPTransport(retries=3),
+            transport=transport,
         )
 
+    def request(self, url: str) -> httpx.Response:
+        for pause in self.backoff:
+            try:
+                response = self.client.get(url)
+            except httpx.TransportError:
+                pass
+            else:
+                if response.status_code != 429 and response.status_code < 500:
+                    return response
+            self.sleep(pause)
+        return self.client.get(url)
+
+    def find(
+        self,
+        url: str,
+        key: str,
+        headers: Sequence[str] = (),
+        absent: Callable[[httpx.Response], bool] = not_found,
+    ) -> Fetched | None:
+        """The response for `url` with the response `headers` named, or None
+        where `absent` says the source has nothing (by default, a 404). Any
+        other error status raises."""
+        return self._load(url, key, headers, absent)
+
+    def fetch(self, url: str, key: str, headers: Sequence[str] = ()) -> Fetched:
+        """As `find`, with no response taken as absent."""
+        found = self._load(url, key, headers, None)
+        if found is None:
+            raise RuntimeError(f"{url}: not found")
+        return found
+
     def get(self, url: str, key: str) -> bytes:
-        cached = self.cache / key if self.cache else None
-        if cached and cached.exists():
-            return cached.read_bytes()
-        time.sleep(self.delay)
-        response = self.client.get(url)
-        response.raise_for_status()
-        if cached:
-            cached.parent.mkdir(parents=True, exist_ok=True)
-            cached.write_bytes(response.content)
-        return response.content
+        return self.fetch(url, key).body
+
+    def _load(
+        self,
+        url: str,
+        key: str,
+        headers: Sequence[str],
+        absent: Callable[[httpx.Response], bool] | None,
+    ) -> Fetched | None:
+        def produce() -> Fetched | None:
+            self.sleep(self.delay)
+            response = self.request(url)
+            if absent and absent(response):
+                return None
+            response.raise_for_status()
+            return Fetched(
+                response.content, {h: response.headers.get(h, "") for h in headers}
+            )
+
+        return self.cache.through(key, produce, headers)

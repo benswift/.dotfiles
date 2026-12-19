@@ -40,8 +40,6 @@ response there and reuses it.
 
 import hashlib
 import re
-import subprocess
-import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
@@ -50,10 +48,12 @@ from urllib.parse import unquote, urljoin, urlparse
 
 import httpx
 import typer
-import vault_mirror
 from bs4 import BeautifulSoup, Tag
 from vault_mirror import (
+    Fetcher,
     clean,
+    join_lines,
+    pdf_lines,
     record_text,
     require,
     slugify,
@@ -198,16 +198,10 @@ SOURCES = [
 
 
 def convert(data: bytes, kind: str) -> str:
-    text = subprocess.run(
-        ["pdftotext", "-layout", "-", "-"],
-        input=data,
-        check=True,
-        capture_output=True,
-    ).stdout.decode("utf-8", errors="replace")
-    lines = [line.rstrip() for line in text.replace("\f", "\n").splitlines()]
+    lines = pdf_lines(data)
     if kind != "fee-schedule":
         lines = [line.strip() for line in lines]
-    body = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    body = join_lines(lines)
     if not body:
         raise ValueError("the PDF has no text")
     if kind == "fee-schedule":
@@ -233,25 +227,13 @@ def render(doc: Doc, modified: str, body: str) -> str:
 # Fetching --------------------------------------------------------------------
 
 
-class Fetcher(vault_mirror.Fetcher):
-    def dated(self, url: str, suffix: str) -> tuple[bytes, str]:
-        """The body and its Last-Modified date (YYYY-MM-DD, or "")."""
-        key = hashlib.sha1(url.encode()).hexdigest()[:16] + suffix
-        cached = self.cache / key if self.cache else None
-        stamp = self.cache / f"{key}.modified" if self.cache else None
-        if cached and stamp and cached.exists():
-            return cached.read_bytes(), stamp.read_text().strip()
-        time.sleep(self.delay)
-        response = self.client.get(url)
-        response.raise_for_status()
-        modified = ""
-        if header := response.headers.get("last-modified"):
-            modified = parsedate_to_datetime(header).date().isoformat()
-        if cached and stamp:
-            cached.parent.mkdir(parents=True, exist_ok=True)
-            cached.write_bytes(response.content)
-            stamp.write_text(modified + "\n")
-        return response.content, modified
+def dated(fetch: Fetcher, url: str, suffix: str) -> tuple[bytes, str]:
+    """The body and its Last-Modified date (YYYY-MM-DD, or "")."""
+    key = hashlib.sha1(url.encode()).hexdigest()[:16] + suffix
+    found = fetch.fetch(url, key, headers=("last-modified",))
+    header = found.headers["last-modified"]
+    modified = parsedate_to_datetime(header).date().isoformat() if header else ""
+    return found.body, modified
 
 
 def other_handbooks(html: str) -> list[str]:
@@ -275,7 +257,7 @@ def main(
     fetch = Fetcher("anu-publications-sync", cache, delay)
     docs: list[Doc] = []
     for source in SOURCES:
-        html = fetch.dated(source.page, ".html")[0].decode(errors="replace")
+        html = dated(fetch, source.page, ".html")[0].decode(errors="replace")
         links, soup = pdf_links(source.page, html)
         picked = source.pick(source.page, links, soup)
         if len(picked) < source.minimum:
@@ -292,7 +274,7 @@ def main(
         doc.path = f"{FOLDER}/{slugify(doc.title)}.md"
     files: dict[str, bytes] = {}
     for doc in docs:
-        data, modified = fetch.dated(doc.source, ".pdf")
+        data, modified = dated(fetch, doc.source, ".pdf")
         try:
             body = convert(data, doc.kind)
         except Exception as e:
@@ -301,8 +283,11 @@ def main(
     written, removed = write_tree(vault, files, [FOLDER])
     typer.echo(f"{len(docs)} documents: {written} files written, {removed} removed")
     try:
-        index = fetch.dated(HANDBOOK_INDEX, ".html")[0].decode(errors="replace")
-    except httpx.HTTPError:
+        index = dated(fetch, HANDBOOK_INDEX, ".html")[0].decode(errors="replace")
+    except httpx.HTTPError as e:
+        typer.echo(
+            f"handbook index not read, so other handbooks unchecked: {e}", err=True
+        )
         return
     for page in other_handbooks(index):
         typer.echo(f"handbook not mirrored: {page}")

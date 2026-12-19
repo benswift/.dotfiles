@@ -33,8 +33,6 @@ fetch fails. --cache DIR keeps every response there and reuses it.
 import hashlib
 import json
 import re
-import subprocess
-import tempfile
 import warnings
 import zipfile
 from dataclasses import dataclass
@@ -45,7 +43,16 @@ from urllib.parse import quote
 import typer
 import vault_mirror
 from bs4 import BeautifulSoup, Tag, XMLParsedAsHTMLWarning
-from vault_mirror import clean, record_text, require, slugify, unique, write_tree
+from vault_mirror import (
+    clean,
+    join_lines,
+    pandoc_gfm,
+    record_text,
+    require,
+    slugify,
+    unique,
+    write_tree,
+)
 
 # The Register's EPUB pages are XHTML; lxml's HTML parser reads them fine.
 warnings.filterwarnings("ignore", category=XMLParsedAsHTMLWarning)
@@ -207,15 +214,9 @@ def epub_markdown(data: bytes) -> str:
         restructure(soup)
         body = soup.body
         bodies.append(body.decode_contents() if body else "")
-    with tempfile.NamedTemporaryFile("w", suffix=".html", encoding="utf-8") as f:
-        f.write(f"<html><body>{''.join(bodies)}</body></html>")
-        f.flush()
-        markdown = subprocess.run(
-            ["pandoc", "-f", "html", "-t", "gfm-raw_html", "--wrap=none", f.name],
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout
+    markdown = pandoc_gfm(
+        f"<html><body>{''.join(bodies)}</body></html>", "gfm-raw_html"
+    )
     return tidy(markdown)
 
 
@@ -226,7 +227,7 @@ def tidy(markdown: str) -> str:
         re.sub(r"(?<=\S) {2,}", " ", line.replace(" ", " ")).rstrip()
         for line in markdown.splitlines()
     ]
-    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip() + "\n"
+    return join_lines(lines) + "\n"
 
 
 # Records ---------------------------------------------------------------------
@@ -327,7 +328,8 @@ def main(
         try:
             body = epub_markdown(data)
         except Exception as e:
-            raise RuntimeError(f"{t.name}: {e}") from e
+            e.add_note(t.name)
+            raise
         files[f"{t.path}.md"] = record_text(frontmatter(t), body).encode()
     written, removed = write_tree(vault, files, [FOLDER])
     typer.echo(f"{len(titles)} titles: {written} files written, {removed} removed")

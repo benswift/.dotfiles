@@ -19,6 +19,8 @@ import hashlib
 import os
 import shutil
 import subprocess
+from datetime import UTC, datetime
+from email.utils import format_datetime
 from pathlib import Path
 from urllib.parse import quote
 
@@ -77,7 +79,14 @@ def put(
 ) -> None:
     raw = data.encode() if isinstance(data, str) else data
     (cache / key(url, suffix)).write_bytes(raw)
-    (cache / (key(url, suffix) + ".modified")).write_text(modified + "\n")
+    stamp = (
+        format_datetime(
+            datetime.fromisoformat(modified).replace(tzinfo=UTC), usegmt=True
+        )
+        if modified
+        else ""
+    )
+    (cache / (key(url, suffix) + ".headers")).write_text(f"last-modified: {stamp}\n")
 
 
 def page(*anchors: tuple[str, str]) -> str:

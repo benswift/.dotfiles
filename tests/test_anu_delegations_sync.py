@@ -342,7 +342,10 @@ def setup(tmp_path: Path) -> dict[str, Path]:
     (vault / "legislation").mkdir(parents=True)
     (cache / "titles").mkdir()
     for ident, title in TITLES.items():
-        (cache / "titles" / f"{ident}.json").write_text(json.dumps(title))
+        if title is None:
+            (cache / "titles" / f"{ident}.json.404").touch()
+        else:
+            (cache / "titles" / f"{ident}.json").write_text(json.dumps(title))
     for name, (title, ident) in LEGISLATION.items():
         (vault / "legislation" / f"{name}.md").write_text(
             f"---\ntitle: {title}\nidentifier: {ident}\nregister_id: {ident}\n---\n\nText.\n"

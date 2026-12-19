@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["beautifulsoup4", "lxml", "pyyaml", "typer", "vault-mirror"]
+# dependencies = ["beautifulsoup4", "lxml", "typer", "vault-mirror"]
 #
 # [tool.uv.sources]
 # vault-mirror = { path = "../lib/vault-mirror", editable = true }
@@ -57,7 +57,6 @@ and reuses it, for developing the converter without refetching.
 import re
 import subprocess
 import tempfile
-import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -65,12 +64,16 @@ from pathlib import Path
 from urllib.parse import unquote
 
 import typer
-import vault_mirror
-import yaml
 from bs4 import BeautifulSoup, Tag
 from vault_mirror import (
+    Fetcher,
     clean,
+    find_title,
+    join_lines,
     norm_title,
+    pandoc_gfm,
+    pdf_lines,
+    read_frontmatter,
     record_text,
     require,
     roman,
@@ -79,6 +82,11 @@ from vault_mirror import (
     unwrap_safelink,
     wiki_links,
     write_tree,
+)
+from vault_mirror.html import (
+    drop_empty_paragraphs,
+    keep_attributes,
+    unwrap_word_noise,
 )
 
 BASE = "https://policies.anu.edu.au"
@@ -157,17 +165,6 @@ def url_key(url: str) -> str:
     return re.split(r"[?#]", url)[0].rstrip("/")
 
 
-def read_frontmatter(path: Path) -> dict[str, object]:
-    text = path.read_text()
-    if not text.startswith("---\n"):
-        return {}
-    data = yaml.safe_load(text.split("---\n", 2)[1])
-    return data if isinstance(data, dict) else {}
-
-
-YEARED = re.compile(r"(.*\D) (\d{4})")
-
-
 @dataclass
 class Mirrors:
     """The records other syncs keep in the vault, read as they stand, so a
@@ -227,20 +224,8 @@ class Mirrors:
         A title that matches no record except under an earlier year cites the
         predecessor of the one record of that name, so links to it.
         """
-        name = norm_title(cited)
-        if name in self.titles:
-            return self.link(self.titles[name], cited)
-        if match := YEARED.fullmatch(name):
-            later = [
-                path
-                for title, path in self.titles.items()
-                if (other := YEARED.fullmatch(title))
-                and other.group(1) == match.group(1)
-                and other.group(2) > match.group(2)
-            ]
-            if len(later) == 1:
-                return self.link(later[0], cited)
-        return cited
+        path = find_title(self.titles, cited)
+        return self.link(path, cited) if path else cited
 
     def delegation(self, numbers: str) -> list[str]:
         """A delegation number or range ("448-455") as links, if all are held."""
@@ -511,7 +496,8 @@ def html_markdown(
         first_h1.decompose()
     for tag in soup.find_all(["script", "style"]):
         tag.decompose()
-    for tag in soup.find_all(["span", "font", "div", "o:p", "u", "mark"]):
+    unwrap_word_noise(soup)
+    for tag in soup.find_all("o:p"):
         tag.unwrap()
     lettered_lists(soup)
     for text in soup.find_all(string=LIBRARY_URL):
@@ -538,8 +524,7 @@ def html_markdown(
             img["src"] = src
         else:
             img.decompose()  # an embedded image, not kept
-    for tag in soup.find_all(True):
-        tag.attrs = {k: v for k, v in tag.attrs.items() if k in KEEP_ATTRS}
+    keep_attributes(soup, KEEP_ATTRS)
     # A cell holding paragraphs becomes one paragraph with line breaks, so
     # pandoc keeps the table instead of dropping it as [TABLE].
     for cell in soup.find_all(["td", "th"]):
@@ -552,11 +537,8 @@ def html_markdown(
             if block.find_next_sibling():
                 block.append(soup.new_tag("br"))
             block.unwrap()
-    for p in soup.find_all("p"):
-        if not clean(p.get_text()) and not p.find(True):
-            p.decompose()
-    md = run(["pandoc", "-f", "html", "-t", "gfm", "--wrap=none"], str(soup).encode())
-    return md
+    drop_empty_paragraphs(soup)
+    return pandoc_gfm(str(soup))
 
 
 PANDOC_FORMATS = {"docx", "odt", "rtf", "xlsx", "pptx"}
@@ -571,8 +553,7 @@ def original_markdown(
     LibreOffice first converts a legacy Office file to its XML successor.
     """
     if ext == "pdf":
-        text = run(["pdftotext", "-layout", "-", "-"], data).replace("\f", "\n")
-        return bare_links("\n".join(line.strip() for line in text.splitlines()), paths)
+        return bare_links(join_lines(line.strip() for line in pdf_lines(data)), paths)
     if ext not in PANDOC_FORMATS | LEGACY_FORMATS.keys():
         raise ValueError(f"no converter for .{ext}")
     with tempfile.TemporaryDirectory() as tmp:
@@ -610,8 +591,7 @@ def tidy(markdown: str) -> str:
     markdown = re.sub(r"^<!-- -->$", "", markdown, flags=re.MULTILINE)
     # A literal bracket before a link would read as an unfinished wiki link.
     markdown = markdown.replace("\\[[", "\\[ [")
-    lines = [line.rstrip() for line in markdown.replace("\u00a0", " ").splitlines()]
-    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip() + "\n"
+    return join_lines(markdown.replace("\u00a0", " ").splitlines()) + "\n"
 
 
 # Records ---------------------------------------------------------------------
@@ -682,51 +662,7 @@ def media_path(page: Page) -> str:
 
 # Fetching --------------------------------------------------------------------
 
-
-class Fetcher(vault_mirror.Fetcher):
-    def need(self, url: str, key: str) -> tuple[bytes, dict[str, str]]:
-        """The response and its headers; a 404 is an error."""
-        found = self.find(url, key)
-        if found is None:
-            raise RuntimeError(f"{url}: not found")
-        return found
-
-    def find(self, url: str, key: str) -> tuple[bytes, dict[str, str]] | None:
-        """The response, or None for a 404."""
-        cached = self.cache / key if self.cache else None
-        if cached and cached.with_suffix(cached.suffix + ".404").exists():
-            return None
-        if cached and cached.exists():
-            headers = cached.with_suffix(cached.suffix + ".headers")
-            meta = (
-                dict(
-                    line.split(": ", 1)
-                    for line in headers.read_text().splitlines()
-                    if ": " in line
-                )
-                if headers.exists()
-                else {}
-            )
-            return cached.read_bytes(), meta
-        time.sleep(self.delay)
-        response = self.client.get(url)
-        if response.status_code == 404:
-            if cached:
-                cached.parent.mkdir(parents=True, exist_ok=True)
-                cached.with_suffix(cached.suffix + ".404").touch()
-            return None
-        response.raise_for_status()
-        meta = {
-            "content-type": response.headers.get("content-type", ""),
-            "content-disposition": response.headers.get("content-disposition", ""),
-        }
-        if cached:
-            cached.parent.mkdir(parents=True, exist_ok=True)
-            cached.write_bytes(response.content)
-            cached.with_suffix(cached.suffix + ".headers").write_text(
-                "".join(f"{k}: {v}\n" for k, v in meta.items())
-            )
-        return response.content, meta
+DOWNLOAD_HEADERS = ("content-type", "content-disposition")
 
 
 def extension(meta: dict[str, str]) -> str:
@@ -761,7 +697,7 @@ def main(
 ) -> None:
     require("pandoc", "pdftotext")
     fetch = Fetcher("policy-library-sync", cache, delay, timeout=60)
-    index = parse_index(fetch.need(INDEX_URL, "index.html")[0].decode(errors="replace"))
+    index = parse_index(fetch.get(INDEX_URL, "index.html").decode(errors="replace"))
     if len(index) < min_documents:
         raise SystemExit(f"the index lists only {len(index)} documents; not syncing")
 
@@ -777,7 +713,7 @@ def main(
         found = fetch.find(
             f"{BASE}/ppl/document/{identifier}", f"html/{identifier}.html"
         )
-        if found is None or b'id="info_block"' not in found[0]:
+        if found is None or b'id="info_block"' not in found.body:
             if identifier in index and identifier in held:
                 raise RuntimeError(f"{identifier}: listed, but has no page")
             if identifier in index:
@@ -788,9 +724,10 @@ def main(
                 )
             continue
         try:
-            page = parse_page(identifier, found[0].decode(errors="replace"))
+            page = parse_page(identifier, found.body.decode(errors="replace"))
         except Exception as e:
-            raise RuntimeError(f"{identifier}: {e}") from e
+            e.add_note(identifier)
+            raise
         pages.append(page)
         for linked in page.linked:
             if linked not in seen:
@@ -814,10 +751,10 @@ def main(
                 url, key = f"{BASE}/ppl/pdfdownload/{page.pdf_id}", f"pdf-{page.pdf_id}"
             else:
                 raise RuntimeError(f"{page.identifier}: no text and no original")
-            data, meta = fetch.need(url, f"originals/{key}")
-            page.original = (data, extension(meta))
-            body = original_markdown(data, page.original[1], paths, mirrors)
-            files[media_path(page)] = data
+            original = fetch.fetch(url, f"originals/{key}", DOWNLOAD_HEADERS)
+            page.original = (original.body, extension(original.headers))
+            body = original_markdown(original.body, page.original[1], paths, mirrors)
+            files[media_path(page)] = original.body
         bodies[page.identifier] = tidy(wiki_links(body))
     rel = relations(pages)
     for page in pages:

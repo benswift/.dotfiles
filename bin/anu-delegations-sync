@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["beautifulsoup4", "lxml", "pdfplumber", "pyyaml", "typer", "vault-mirror"]
+# dependencies = ["beautifulsoup4", "lxml", "pdfplumber", "typer", "vault-mirror"]
 #
 # [tool.uv.sources]
 # vault-mirror = { path = "../lib/vault-mirror", editable = true }
@@ -45,10 +45,9 @@ run together and column positions differ between pages:
 A source whose URL holds a Register ID becomes a link in `is_based_on` to the
 legislation/ record it stands for, aliased with the source's text: the record
 whose identifier or register_id it is, or else, by the name the Register's
-API gives the ID's title, the record matched as policy-library-sync's
-Mirrors.authority matches a cited title (the same name, or the one record
-whose name differs only by a later year, so a superseded instrument links to
-its successor). An ID the API doesn't know, and a name that matches nothing,
+API gives the ID's title, the record matched as policy-library-sync matches
+a cited title (the same name, or the one record whose name differs only by a
+later year, so a superseded instrument links to its successor). An ID the API doesn't know, and a name that matches nothing,
 stay as the source's text; the body gives every source's URL.
 
 Like the vault's other syncs, the output depends only on what the source says:
@@ -57,13 +56,12 @@ longer lists. It aborts before writing anything if a fetch fails (except a
 title lookup the Register doesn't know), the PDF doesn't parse as described
 above, a Del ID appears twice, or the register holds fewer than
 --min-delegations. --cache DIR keeps every response there and reuses it, an
-unknown title as `null`. It doesn't run `wiz validate`; the caller validates
+unknown title as an empty `.404` file. It doesn't run `wiz validate`; the caller validates
 once after every sync.
 """
 
 import json
 import re
-import time
 from bisect import bisect_right
 from collections import Counter
 from dataclasses import dataclass, field
@@ -73,13 +71,19 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
+import httpx
 import pdfplumber
 import typer
-import vault_mirror
-import yaml
 from bs4 import BeautifulSoup, Tag
 from pdfplumber.page import Page
-from vault_mirror import norm_title, record_text, write_tree
+from vault_mirror import (
+    Fetcher,
+    find_title,
+    norm_title,
+    read_frontmatter,
+    record_text,
+    write_tree,
+)
 
 PAGE_URL = (
     "https://www.anu.edu.au/about/governance/frameworks-disclosures/"
@@ -90,7 +94,6 @@ LEGISLATION = "legislation"
 
 LINK_TEXT = re.compile(r"^\s*Delegations by Category\b", re.IGNORECASE)
 REGISTER_ID = re.compile(r"[CF]\d{4}[A-Z]\d{5}")
-YEARED = re.compile(r"(.*\D) (\d{4})")
 API = "https://api.prod.legislation.gov.au/v1"
 KINDS = {"DB": "banded", "DS": "specialist", "DL": "legislative"}
 
@@ -182,26 +185,20 @@ class Delegation:
 # Fetching --------------------------------------------------------------------
 
 
-class Fetcher(vault_mirror.Fetcher):
-    def title(self, ident: str) -> str | None:
-        """A Register title ID's name, or None where the Register doesn't know
-        the ID (a 404, or the 400 it gives an ID that names nothing)."""
-        cached = self.cache / "titles" / f"{ident}.json" if self.cache else None
-        if cached and cached.exists():
-            data = json.loads(cached.read_bytes())
-        else:
-            time.sleep(self.delay)
-            response = self.client.get(f"{API}/titles('{ident}')")
-            unknown = response.status_code == 404 or (
-                response.status_code == 400 and b"null 'Resource'" in response.content
-            )
-            if not unknown:
-                response.raise_for_status()
-            data = None if unknown else response.json()
-            if cached:
-                cached.parent.mkdir(parents=True, exist_ok=True)
-                cached.write_text(json.dumps(data))
-        return str(data["name"]) if data else None
+def unknown_title(response: httpx.Response) -> bool:
+    """The Register doesn't know the ID: a 404, or the 400 it gives an ID that
+    names nothing."""
+    return response.status_code == 404 or (
+        response.status_code == 400 and b"null 'Resource'" in response.content
+    )
+
+
+def register_title(fetch: Fetcher, ident: str) -> str | None:
+    """A Register title ID's name, or None where the Register doesn't know it."""
+    found = fetch.find(
+        f"{API}/titles('{ident}')", f"titles/{ident}.json", absent=unknown_title
+    )
+    return str(json.loads(found.body)["name"]) if found else None
 
 
 def register_link(page: str) -> str:
@@ -638,10 +635,7 @@ class Legislation:
     def load(cls, vault: Path) -> "Legislation":
         found = cls()
         for path in sorted((vault / LEGISLATION).glob("*.md")):
-            text = path.read_text(encoding="utf-8")
-            if not text.startswith("---\n"):
-                continue
-            fm = yaml.safe_load(text.split("---\n", 2)[1]) or {}
+            fm = read_frontmatter(path)
             record = f"{LEGISLATION}/{path.stem}"
             for key in ("identifier", "register_id"):
                 if fm.get(key):
@@ -649,25 +643,6 @@ class Legislation:
             if fm.get("title"):
                 found.names[norm_title(str(fm["title"]))] = record
         return found
-
-    def by_name(self, name: str) -> str | None:
-        """The record of a title's name, as policy-library-sync's
-        Mirrors.authority matches it: the same name, or else the one record
-        whose name differs only by a later year (its successor)."""
-        norm = norm_title(name)
-        if norm in self.names:
-            return self.names[norm]
-        if match := YEARED.fullmatch(norm):
-            later = [
-                path
-                for title, path in self.names.items()
-                if (other := YEARED.fullmatch(title))
-                and other.group(1) == match.group(1)
-                and other.group(2) > match.group(2)
-            ]
-            if len(later) == 1:
-                return later[0]
-        return None
 
 
 def cited_records(
@@ -688,7 +663,9 @@ def cited_records(
     for ident in sorted(ids):
         if ident in legislation.ids:
             records[ident] = legislation.ids[ident]
-        elif (name := fetch.title(ident)) and (path := legislation.by_name(name)):
+        elif (name := register_title(fetch, ident)) and (
+            path := find_title(legislation.names, name)
+        ):
             records[ident] = path
     return records
 

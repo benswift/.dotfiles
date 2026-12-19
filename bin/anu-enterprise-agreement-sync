@@ -40,7 +40,17 @@ from pathlib import Path
 
 import typer
 from bs4 import BeautifulSoup, Tag
-from vault_mirror import Fetcher, clean, record_text, require, roman, write_tree
+from vault_mirror import (
+    Fetcher,
+    clean,
+    join_lines,
+    pandoc_gfm,
+    record_text,
+    require,
+    roman,
+    write_tree,
+)
+from vault_mirror.html import drop_empty_paragraphs, keep_attributes, unwrap_word_noise
 
 SITE = "https://services.anu.edu.au"
 INDEX_URL = f"{SITE}/human-resources/enterprise-agreement"
@@ -118,8 +128,7 @@ def html_markdown(field: Tag) -> str:
     soup = BeautifulSoup(str(field), "lxml")
     for tag in soup.find_all(["script", "style", "img"]):
         tag.decompose()
-    for tag in soup.find_all(["span", "font", "div", "u", "mark"]):
-        tag.unwrap()
+    unwrap_word_noise(soup)
     for a in soup.find_all("a"):
         href = str(a.get("href", "")).strip()
         if not href or href.startswith(("#", "javascript:")):
@@ -134,10 +143,7 @@ def html_markdown(field: Tag) -> str:
             tag.insert_after(" ")
             for node in tag.find_all(string=True):
                 node.replace_with(str(node).strip())
-    for tag in soup.find_all(True):
-        tag.attrs = {
-            k: v for k, v in tag.attrs.items() if k in {"href", "colspan", "start"}
-        }
+    keep_attributes(soup, {"href", "colspan", "start"})
     for table in soup.find_all("table"):
         spread_rows(soup, table)
     # A cell holding paragraphs becomes one paragraph with line breaks, so
@@ -157,19 +163,9 @@ def html_markdown(field: Tag) -> str:
             text.replace_with(re.sub(r"\s+", " ", str(text)))
         if not clean(cell.get_text()):
             cell.string = ""
-    for p in soup.find_all("p"):
-        if not clean(p.get_text()) and not p.find(True):
-            p.decompose()
+    drop_empty_paragraphs(soup)
     body = soup.body
-    html = body.decode_contents() if body else ""
-    result = subprocess.run(
-        ["pandoc", "-f", "html", "-t", "gfm", "--wrap=none"],
-        input=html,
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    return tidy(result.stdout)
+    return tidy(pandoc_gfm(body.decode_contents() if body else ""))
 
 
 def mark_lists(soup: BeautifulSoup) -> None:
@@ -255,8 +251,7 @@ def tidy(markdown: str) -> str:
     markdown = re.sub(
         r"^(\s*- )\\\(([a-zA-Z]+)\\\)", r"\1(\2)", markdown, flags=re.MULTILINE
     )
-    lines = [line.rstrip() for line in markdown.splitlines()]
-    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip() + "\n"
+    return join_lines(markdown.splitlines()) + "\n"
 
 
 # Records ---------------------------------------------------------------------
