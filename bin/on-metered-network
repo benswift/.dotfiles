@@ -53,7 +53,9 @@ SWIFT
 say "NWPath: ${flags:-no answer}"
 [[ "$flags" == *"=true"* ]] && exit 0
 
-if /sbin/ifconfig 2>/dev/null | grep -qE 'inet 172\.20\.10\.([0-9]|1[0-5]) '; then
+# Not a pipe into grep -q: under pipefail its early exit can fail the pipeline.
+addresses="$(/sbin/ifconfig 2>/dev/null || true)"
+if grep -qE 'inet 172\.20\.10\.([0-9]|1[0-5]) ' <<<"$addresses"; then
     say "iPhone hotspot address present"
     exit 0
 fi
