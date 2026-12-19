@@ -11,21 +11,42 @@
 # Each step runs even if the one before it failed, and the exit status is
 # non-zero if any did, so launchd-run pages on either.
 #
-# weddle off the tailnet is not a failure worth paging for: the run is skipped
-# with exit 0, the log records it, and the next hour retries. What catches a
-# long stall is on weddle's side --- ingest-claude-logs' staleness check.
+# weddle out of reach is not this job failing: the run is skipped with exit 0,
+# the log records it, and the next hour retries. A laptop is as likely to be
+# the one off the tailnet, and what catches its long stall is on weddle's side
+# (ingest-claude-logs' staleness check). watson is always on, so there three
+# skips in a row mean weddle is down, and nothing on weddle can say so: watson
+# pages through oncall, which with no vault there is a page and no task. It
+# pages the same way when weddle's wiz-due timer has stopped.
 
 set -uo pipefail
 
+host="$(hostname -s)"
 if ! nc -z -w 5 weddle 22 2>/dev/null; then
     echo "push-to-weddle: weddle unreachable; skipping"
+    if [[ "$host" == "watson" ]]; then
+        echo "weddle hasn't answered on port 22 from watson for three hourly runs." |
+            oncall file -n -c 3 weddle-unreachable "weddle is unreachable from watson" >/dev/null
+    fi
     exit 0
+fi
+if [[ "$host" == "watson" ]]; then
+    oncall clear -n weddle-unreachable
+    # weddle's check of its own jobs is a workflow wiz-due runs, so a stopped
+    # wiz-due timer stops the check with it. This is the look from outside.
+    if ssh -o BatchMode=yes -o ConnectTimeout=10 weddle \
+        systemctl --user is-active --quiet wiz-due.timer; then
+        oncall clear -n weddle-wiz-due
+    else
+        echo "systemctl --user is-active wiz-due.timer, run on weddle from watson, hasn't said active for three hourly runs." |
+            oncall file -n -c 3 weddle-wiz-due "weddle's wiz-due timer isn't running" >/dev/null
+    fi
 fi
 
 status=0
 # watson keeps nothing that isn't stored elsewhere (wiz lives on GitLab, and
 # it pulls its own mail copy), so it ships only its agent logs.
-if [[ "$(hostname -s)" != "watson" ]] && command -v backup >/dev/null; then
+if [[ "$host" != "watson" ]] && command -v backup >/dev/null; then
     backup || status=1
 fi
 ship-claude-logs || status=1
