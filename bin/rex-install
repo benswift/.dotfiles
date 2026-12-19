@@ -11,7 +11,9 @@
 # Rex.app instead.
 #
 # A running server keeps its old binary until restarted
-# (`systemctl --user restart rex`, which ends every session on it).
+# (`systemctl --user restart rex`). Rex then reopens every tab and resumes the
+# Claude Code session in each, so a restart costs only what was running at the
+# time: an agent's turn in progress, a background task, a command in a shell.
 #
 # Usage:
 #   rex-install                    install the channel's latest (no-op if current)
@@ -103,5 +105,7 @@ printf '%s  %s\n' "$(jq -r .sha256 <<<"$artifact")" "$dir/$file" | sha256sum -c 
 tar -xzf "$dir/$file" -C "$dir" rex
 install -D -m 0755 "$dir/rex" "$REX"
 info "Installed rex $version into $REX"
-[[ -z "$have_commit" ]] ||
-    warn "a running Rex server keeps the old version until restarted"
+if [[ -n "$have_commit" ]]; then
+    warn "a running Rex server keeps the old version until restarted (systemctl --user restart rex)"
+    info "Rex reopens its tabs and resumes their Claude Code sessions; turns and tasks still running are lost"
+fi
