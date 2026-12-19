@@ -1,37 +1,215 @@
 #!/usr/bin/env bash
-# claude-git-guard --- Claude Code PreToolUse hook (Bash): refuse the git
+# claude-git-guard --- Claude Code PreToolUse hook (Bash): block the git
 # commands that ~/.claude/CLAUDE.md forbids, so the rule holds even when the
 # instruction is missed.
 #
-#   git push --force / -f      use --force-with-lease instead
-#   git add . / -A / --all     stage specific files by name
+#   git push --force / -f / +refspec / --mirror    use --force-with-lease
+#   git add . / ./ * / -A / -u / --all / --update   stage files by name
+#   git commit -a / --all                           stage files by name
 #
 # A permission deny rule can't express the first: a prefix rule for
 # `git push --force` would also catch `--force-with-lease`. Exit 2 blocks the
 # call and hands the message back to the agent; anything else lets it through.
 #
-# Matching is per shell segment (split on ; & | and newlines), with git as the
-# segment's command, so `rg 'git add' .` passes.
+# The perl program tokenises the command (quotes and backslashes honoured;
+# ; & | ( ) backticks and newlines end a segment), then for each segment skips
+# shell keywords, VAR=val assignments and the wrappers env/sudo/time/command/
+# nohup/exec to find the command. `git` is read as: global options, the
+# subcommand, then its flag clusters. `bash -c STRING`, `sh -c` and `eval`
+# recurse into the string. This is not a full shell parser: variable
+# expansion and heredocs are not followed.
+#
+# The guard fails closed: without jq or perl it exits 2, since it cannot
+# inspect the command.
 set -euo pipefail
+
+for tool in jq perl; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        echo "Blocked by claude-git-guard --- it needs $tool on PATH to inspect commands, and $tool was not found" >&2
+        exit 2
+    fi
+done
 
 cmd="$(jq -r '.tool_input.command // empty')"
 [[ -n "$cmd" ]] || exit 0
 
-reason="$(
-    CMD="$cmd" perl -e '
-        my $git = qr/^\s*(?:\w+=\S*\s+)*git(?:\s+-C\s+\S+|\s+-c\s+\S+)*\s+/;
-        for my $seg (split /[;&|\n]+/, $ENV{CMD}) {
-            if ($seg =~ /${git}push\b.*?\s(?:--force(?![-\w])|-f\b)/) {
-                print "force push: use --force-with-lease, never a bare --force";
-                exit;
+prog="$(
+    cat <<'PERL'
+use strict;
+use warnings;
+
+my %GLOBAL_VALUE = map { $_ => 1 }
+    qw(-C -c --git-dir --work-tree --namespace --super-prefix --config-env);
+my %COMMIT_LONG_VALUE = map { $_ => 1 }
+    qw(--message --file --author --date --template --reuse-message --reedit-message);
+my %SKIP = map { $_ => 1 }
+    qw({ } ! if then else elif do while until time command nohup exec builtin);
+
+sub segments {
+    my ($s) = @_;
+    my (@segs, @tok);
+    my ($w, $have) = ('', 0);
+    my $flush = sub {
+        push @tok, $w if $have;
+        ($w, $have) = ('', 0);
+    };
+    my $end = sub {
+        $flush->();
+        push @segs, [@tok] if @tok;
+        @tok = ();
+    };
+    my @c = split //, $s;
+    for (my $i = 0; $i < @c; $i++) {
+        my $ch = $c[$i];
+        if ($ch eq "'") {
+            $have = 1;
+            $i++;
+            $w .= $c[$i++] while $i < @c && $c[$i] ne "'";
+        } elsif ($ch eq '"') {
+            $have = 1;
+            $i++;
+            while ($i < @c && $c[$i] ne '"') {
+                $i++ if $c[$i] eq '\\' && $i + 1 < @c;
+                $w .= $c[$i++];
             }
-            if ($seg =~ /${git}add\b.*?\s(?:-A\b|--all\b|\.(?=\s|$))/) {
-                print "bulk staging: stage specific files by name, not git add . / -A";
-                exit;
+        } elsif ($ch eq '\\') {
+            next if $i + 1 >= @c;
+            $i++;
+            next if $c[$i] eq "\n";
+            $have = 1;
+            $w .= $c[$i];
+        } elsif ($ch eq ' ' || $ch eq "\t") {
+            $flush->();
+        } elsif ($ch eq '#' && !$have) {
+            $i++ while $i + 1 < @c && $c[$i + 1] ne "\n";
+        } elsif ($ch =~ /^[;&|\n()`]$/) {
+            $end->();
+        } else {
+            $have = 1;
+            $w .= $ch;
+        }
+    }
+    $end->();
+    return @segs;
+}
+
+sub check_push {
+    my @a = @_;
+    for my $x (@a) {
+        return "force push: use --force-with-lease, never a bare --force or +refspec"
+            if $x eq '--force' || $x eq '--mirror'
+            || $x =~ /^-[a-zA-Z]*f/ || $x =~ /^\+/;
+    }
+    return;
+}
+
+sub check_add {
+    my @a = @_;
+    my $paths = 0;
+    for my $x (@a) {
+        if (!$paths && $x eq '--') { $paths = 1; next }
+        if (!$paths && $x =~ /^-/) {
+            return "bulk staging: stage specific files by name, not git add -A / -u / --all"
+                if $x eq '--all' || $x eq '--update' || $x =~ /^-[a-zA-Z]*[Au]/;
+            next;
+        }
+        return "bulk staging: stage specific files by name, not git add . or *"
+            if $x eq '.' || $x eq './' || $x eq '*';
+    }
+    return;
+}
+
+sub check_commit {
+    my @a = @_;
+    my $msg = "bulk staging: git commit -a stages every tracked change; stage specific files by name";
+    while (@a) {
+        my $x = shift @a;
+        last if $x eq '--';
+        next unless $x =~ /^-/;
+        return $msg if $x eq '--all';
+        if ($x =~ /^--/) {
+            shift @a if $COMMIT_LONG_VALUE{$x};
+            next;
+        }
+        my @f = split //, substr($x, 1);
+        for my $j (0 .. $#f) {
+            return $msg if $f[$j] eq 'a';
+            if ($f[$j] =~ /^[mFCct]$/) {
+                shift @a if $j == $#f;
+                last;
+            }
+            last if $f[$j] eq 'S';
+        }
+    }
+    return;
+}
+
+sub check_git {
+    my @a = @_;
+    while (@a && $a[0] =~ /^-/) {
+        my $o = shift @a;
+        shift @a if $GLOBAL_VALUE{$o};
+    }
+    return unless @a;
+    my $sub = shift @a;
+    return check_push(@a)   if $sub eq 'push';
+    return check_add(@a)    if $sub eq 'add';
+    return check_commit(@a) if $sub eq 'commit';
+    return;
+}
+
+sub check_segment {
+    my @t = @{ $_[0] };
+    while (@t) {
+        my $t = $t[0];
+        if ($SKIP{$t} || $t =~ /^\w+=/) { shift @t; next }
+        if ($t eq 'env') {
+            shift @t;
+            while (@t && ($t[0] =~ /^-/ || $t[0] =~ /^\w+=/)) {
+                my $o = shift @t;
+                shift @t if $o eq '-u' || $o eq '-C';
+            }
+            next;
+        }
+        if ($t eq 'sudo') {
+            shift @t;
+            while (@t && $t[0] =~ /^-/) {
+                my $o = shift @t;
+                last if $o eq '--';
+                shift @t if $o =~ /^-[ughpCDrtUT]$/;
+            }
+            next;
+        }
+        (my $b = $t) =~ s{.*/}{};
+        return check_git(@t[1 .. $#t]) if $b eq 'git';
+        return scan(join ' ', @t[1 .. $#t]) if $b eq 'eval';
+        if ($b =~ /^(?:ba|z|da|k)?sh$/) {
+            shift @t;
+            while (@t) {
+                my $o = shift @t;
+                last unless $o =~ /^-/;
+                return scan($t[0]) if $o =~ /^-[a-zA-Z]*c/ && @t;
             }
         }
-    '
+        return;
+    }
+    return;
+}
+
+sub scan {
+    for my $seg (segments($_[0])) {
+        my $r = check_segment($seg);
+        return $r if defined $r;
+    }
+    return;
+}
+
+my $r = scan($ENV{CMD});
+print $r if defined $r;
+PERL
 )"
+
+reason="$(CMD="$cmd" perl -e "$prog")"
 
 if [[ -n "$reason" ]]; then
     echo "Blocked by claude-git-guard --- $reason" >&2

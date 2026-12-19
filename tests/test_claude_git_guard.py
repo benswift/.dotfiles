@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -24,45 +25,120 @@ def run(command: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-@pytest.mark.parametrize(
-    "command",
-    [
-        "git push --force",
-        "git push -f origin main",
-        "git push origin main --force",
-        "git -C ~/repo push --force",
-        "cd repo && git push --force",
-        "git add .",
-        "git add -A",
-        "git add --all",
-        "git -C private add .",
-        "git add . && git commit -m wip",
-    ],
-)
+BLOCKED = [
+    "git push --force",
+    "git push -f origin main",
+    "git push -fu origin main",
+    "git push origin main --force",
+    "git push --force --force-if-includes",
+    "git push origin +main",
+    "git push --mirror",
+    "git -C ~/repo push --force",
+    "cd repo && git push --force",
+    "git add .",
+    "git add -A",
+    "git add --all",
+    "git add -Av",
+    "git add -fA",
+    "git add ./",
+    'git add "."',
+    "git add -u",
+    "git add --update",
+    "git add *",
+    "git add -- .",
+    "git commit -a -m x",
+    "git commit -am x",
+    "git commit --all -m x",
+    "git --no-pager add -A",
+    "git --git-dir=x add -A",
+    "git -C x add -A",
+    "git -c a=b add -A",
+    "git -C private add .",
+    "git add . && git commit -m wip",
+    "(git add -A)",
+    "{ git add .; }",
+    "if x; then git add -A; fi",
+    "env git add -A",
+    "env FOO=1 git add .",
+    "sudo git add .",
+    "time git add .",
+    "FOO=1 git add .",
+    "/usr/bin/git add -A",
+    'bash -c "git add -A"',
+    "sh -c 'git add .'",
+    'zsh -c "cd x && git push -f"',
+    "echo $(git add -A)",
+]
+
+ALLOWED = [
+    "",
+    "git push",
+    "git push origin main",
+    "git push -u origin main",
+    "git push --force-with-lease",
+    "git push --force-with-lease=main origin main",
+    "git push --force-with-lease origin main",
+    "git push --force-if-includes",
+    "git add file.txt",
+    "git add src/",
+    "git add -p file",
+    "git add -p",
+    "git add -- file.md",
+    "git add .gitignore",
+    "git add ./file",
+    "git add ./bin/foo",
+    "git add bin/foo tests/test_foo.py",
+    'git commit -m "add -A support"',
+    'git commit -m "a."',
+    "git commit --amend",
+    "git commit -m x -- file",
+    'git commit -m "git commit -a"',
+    "git status && git diff --stat",
+    "git log --all",
+    "git stash -u",
+    "ls -f",
+    "rg 'git add -A' .",
+    "rg 'git add' .",
+    'echo "git push --force"',
+    'bash -c "git add file"',
+    "env FOO=1 git status",
+]
+
+
+@pytest.mark.parametrize("command", BLOCKED)
 def test_blocks(command: str) -> None:
     result = run(command)
     assert result.returncode == 2
     assert "claude-git-guard" in result.stderr
 
 
-@pytest.mark.parametrize(
-    "command",
-    [
-        "git push",
-        "git push --force-with-lease",
-        "git push --force-with-lease origin main",
-        "git add bin/foo tests/test_foo.py",
-        "git add ./bin/foo",
-        "git add -p",
-        "git status && git diff --stat",
-        "ls -f",
-        "rg 'git add' .",
-        "",
-    ],
-)
+@pytest.mark.parametrize("command", ALLOWED)
 def test_allows(command: str) -> None:
     result = run(command)
     assert result.returncode == 0, result.stderr
+
+
+def test_commit_all_has_its_own_message() -> None:
+    assert "git commit -a" in run("git commit -am x").stderr
+
+
+@pytest.mark.parametrize("missing", ["jq", "perl"])
+def test_fails_closed_without_tool(tmp_path: Path, missing: str) -> None:
+    present = "perl" if missing == "jq" else "jq"
+    for name in ("bash", "cat", present):
+        found = shutil.which(name)
+        assert found
+        (tmp_path / name).symlink_to(found)
+    result = subprocess.run(
+        [str(SCRIPT)],
+        input=json.dumps({"tool_input": {"command": "ls"}}),
+        capture_output=True,
+        text=True,
+        check=False,
+        env={"PATH": str(tmp_path)},
+    )
+    assert result.returncode == 2
+    assert missing in result.stderr
 
 
 if __name__ == "__main__":
