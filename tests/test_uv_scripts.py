@@ -43,5 +43,14 @@ def test_every_uv_script_is_locked() -> None:
     assert not missing, f"run `uv lock --script` for: {missing}"
 
 
+def test_every_lock_has_a_uv_script() -> None:
+    orphans = [
+        f"bin/{p.name}"
+        for p in (REPO / "bin").glob("*.lock")
+        if f"bin/{p.name.removesuffix('.lock')}" not in uv_scripts()
+    ]
+    assert not orphans, f"no uv script for: {sorted(orphans)}"
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-n", "auto", "-q"]))
