@@ -39,15 +39,9 @@ class Profile:
 
     name: str
     runner: str
-    model: str = ""
     unset_env: tuple[str, ...] = ()
     env: dict[str, str] = field(default_factory=dict)
     secret_env: dict[str, str] = field(default_factory=dict)
-
-
-def load_profiles(path: Path) -> dict[str, Profile]:
-    """Load and validate the profile registry at ``path``."""
-    return load_registry(path)[0]
 
 
 def load_registry(path: Path) -> tuple[dict[str, Profile], str]:
@@ -70,7 +64,6 @@ def load_registry(path: Path) -> tuple[dict[str, Profile], str]:
         profiles[name] = Profile(
             name=name,
             runner=runner,
-            model=str(raw.get("model", "")),
             unset_env=tuple(raw.get("unset_env", ())),
             env={key: str(value) for key, value in raw.get("env", {}).items()},
             secret_env={
@@ -213,7 +206,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--profile", default=os.environ.get("AGENT_PROFILE", ""))
     parser.add_argument("--model", default=os.environ.get("AGENT_MODEL", ""))
     parser.add_argument("--cwd", type=Path, default=Path.cwd())
-    parser.add_argument("--list-profiles", action="store_true")
     parser.add_argument("--describe", action="store_true")
     parser.add_argument("--claude-dangerously-skip-permissions", action="store_true")
     parser.add_argument("--claude-disallowed-tools", default="")
@@ -237,10 +229,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         profiles, default = load_registry(args.config.expanduser())
-        if args.list_profiles:
-            for name in profiles:
-                print(f"{name} (default)" if name == default else name)
-            return 0
         if not args.profile:
             args.profile = default
         if not args.profile:
@@ -254,7 +242,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         profile = profiles[args.profile]
         check_runner_options(profile.runner, args)
-        model = args.model or profile.model
+        model = args.model
         if args.describe:
             binary_var = f"{profile.runner.upper()}_BIN"
             binary = os.environ.get(binary_var, profile.runner)
