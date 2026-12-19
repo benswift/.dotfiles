@@ -60,6 +60,15 @@ install_mise() {
     fi
 }
 
+# launchd-run caps each job's run with GNU timeout, which macOS doesn't ship.
+install_coreutils() {
+    if command_exists timeout || command_exists gtimeout; then
+        return
+    fi
+    info "Installing coreutils..."
+    brew install coreutils
+}
+
 # mosh: mitigates high-latency SSH (predictive echo, frame sync, roaming).
 # No prebuilt binaries exist, so it can't come from mise --- platform package
 # manager on both OSes (installs both the client and mosh-server).
@@ -189,6 +198,7 @@ main() {
 
     if [[ "$platform" == "macos" ]]; then
         install_homebrew
+        install_coreutils
     fi
     install_mosh
     install_mise

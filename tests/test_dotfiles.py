@@ -20,6 +20,7 @@ import os
 import plistlib
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -574,6 +575,34 @@ def test_doctor_fails_while_a_step_is_outstanding(box: Box) -> None:
         ("fail", "link ~/.zshrc -> zshrc --- run 'dotfiles link'")
     ]
     assert [result.level for result in after] == ["pass"]
+
+
+SCHEDULED = """<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>ProgramArguments</key><array><string>launchd-run</string><string>job</string></array>
+<key>StartInterval</key><integer>3600</integer>
+</dict></plist>
+"""
+
+
+def test_doctor_fails_a_mac_job_that_stopped_succeeding(box: Box) -> None:
+    """launchd-run touches a stamp at each success; one long out of date means
+    the job is failing or launchd no longer starts it."""
+    agents(box, "com.benswift.job", SCHEDULED)
+    box.jobs()
+    stamp = box.home / ".local/state/launchd-run/job.ok"
+
+    def levels() -> list[str]:
+        results = mod.check_jobs(box.machine, box.desired)
+        return [result.level for result in results if "succe" in result.text]
+
+    assert levels() == ["warn"]
+    stamp.parent.mkdir(parents=True)
+    stamp.touch()
+    assert levels() == []
+    a_day_ago = time.time() - 86400
+    os.utime(stamp, (a_day_ago, a_day_ago))
+    assert levels() == ["fail"]
 
 
 def test_a_check_that_breaks_is_one_more_failure(box: Box) -> None:

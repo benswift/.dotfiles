@@ -711,6 +711,11 @@ def check_core(machine: Machine, _desired: Desired) -> Iterator[Result]:
         yield verdict(brew.returncode == 0, installed, "Homebrew not installed")
     for tool in ("mise", "git", "zoxide"):
         yield verdict(shutil.which(tool), f"{tool} installed", f"{tool} not installed")
+    if machine.system == "macos":
+        # launchd-run caps each job's run with it, and runs unguarded without.
+        capped = shutil.which("timeout") or shutil.which("gtimeout")
+        missing = "no coreutils timeout, so launchd jobs run uncapped --- brew install coreutils"
+        yield verdict(capped, "coreutils timeout installed", missing)
 
 
 def check_links(machine: Machine, desired: Desired) -> Iterator[Result]:
@@ -826,14 +831,48 @@ def check_jobs(machine: Machine, desired: Desired) -> Iterator[Result]:
     if not steps:
         yield ok(running(desired))
     yield from outstanding(steps, "dotfiles jobs")
-    # A broken launchd job is launchd-run's verdict, not launchd's last exit
-    # code, which is non-zero after any blip the wrapper deliberately ignores
-    # (a sleep, a single failure). Its marker exists from the page until the
-    # next success.
+    # launchd reports nothing about a job it has stopped starting, and its last
+    # exit code is non-zero after any blip launchd-run deliberately ignores (a
+    # sleep, a single failure). What says a job is alive is the stamp
+    # launchd-run touches at each success. Time asleep doesn't count against it.
+    awake = awake_since() if desired.plists else 0.0
     for plist in desired.plists:
-        job = plistlib.loads(plist.read_bytes())["ProgramArguments"][1]
-        if (machine.state.parent / "launchd-run" / f"{job}.failed").is_file():
-            yield bad(f"{plist.stem} failing, paged (see ~/Library/Logs/{job}.log)")
+        definition = plistlib.loads(plist.read_bytes())
+        job = definition["ProgramArguments"][1]
+        stamp = machine.state.parent / "launchd-run" / f"{job}.ok"
+        if not stamp.is_file():
+            yield Result("warn", f"{plist.stem} has no successful run on record yet")
+            continue
+        allowed = 2 * longest_gap(definition) + 3600
+        idle = time.time() - max(stamp.stat().st_mtime, awake)
+        if idle > allowed:
+            yield bad(
+                f"{plist.stem} hasn't succeeded for {idle / 3600:.0f}h awake"
+                f" (see ~/Library/Logs/{job}.log)"
+            )
+
+
+def longest_gap(definition: dict[str, Any]) -> int:
+    """The most seconds a launchd job's schedule leaves between two starts."""
+    if "StartInterval" in definition:
+        return definition["StartInterval"]
+    slots = definition.get("StartCalendarInterval", {})
+    slot = slots[0] if isinstance(slots, list) else slots
+    if "Month" in slot:
+        return 366 * 86400
+    if "Day" in slot:
+        return 31 * 86400
+    if "Weekday" in slot:
+        return 7 * 86400
+    return 86400 if "Hour" in slot else 3600
+
+
+def awake_since() -> float:
+    """When this Mac last woke or booted, as an epoch second; 0 if it won't say."""
+    told = quiet("sysctl", "-n", "kern.waketime", "kern.boottime")
+    return max(
+        (float(sec) for sec in re.findall(r"sec = (\d+)", told.stdout)), default=0.0
+    )
 
 
 def check_overlay(machine: Machine, _desired: Desired) -> Iterator[Result]:

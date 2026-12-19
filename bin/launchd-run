@@ -73,8 +73,8 @@ printf '=== %s %s ===\n' "$(date '+%Y-%m-%d %H:%M:%S %z')" "$job"
 last_sleep() { sysctl -n kern.sleeptime 2>/dev/null | sed -n 's/^{ sec = \([0-9]*\),.*/\1/p'; }
 started_s="$(date +%s)"
 
-# GNU coreutils timeout (brew). Without it, run unguarded rather than not at
-# all. The command runs in its own process group, so the kill reaches a
+# GNU coreutils timeout (brew; `dotfiles doctor` fails without it). Without
+# it, run unguarded rather than not at all. The command runs in its own process group, so the kill reaches a
 # `sh -c` child as well as the shell.
 timeout_bin="$(command -v timeout || command -v gtimeout || true)"
 if [[ -n "$timeout_bin" ]]; then
@@ -90,6 +90,10 @@ if ((status == 124 || status == 137)); then
 fi
 
 if ((status == 0)); then
+    # `dotfiles doctor` reads the stamp's age: a job launchd has stopped
+    # starting pages nobody.
+    stamps="${XDG_STATE_HOME:-$HOME/.local/state}/launchd-run"
+    mkdir -p "$stamps" && touch "$stamps/$job.ok"
     # Deletes the task a failure filed, if one did; wiz due's next sync
     # commits that.
     oncall clear -n "$job"
