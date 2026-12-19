@@ -32,8 +32,13 @@ case "$format:$file" in
 pdf:*.md)
     tmp=".$base.tmp.typ"
     trap 'rm -f "$tmp"' EXIT
-    pandoc "$file" --from markdown --to typst --template anu --output "$tmp" 2>/dev/null ||
-        pandoc "$file" --from markdown --to typst --output "$tmp"
+    # pandoc finds `--template anu` as templates/anu.typst in its user data dir
+    data_dir="$(pandoc --version | sed -n 's/^User data directory: //p')"
+    template=()
+    if [[ -f "$data_dir/templates/anu.typst" ]]; then
+        template=(--template anu)
+    fi
+    pandoc "$file" --from markdown --to typst ${template[@]+"${template[@]}"} --output "$tmp"
     typst compile --root . "$tmp" "$out"
     ;;
 pdf:*.typ)
