@@ -46,7 +46,7 @@ git-lfs = "latest"
 # npm CLI installs the matching prebuilt `lumis` binary for each platform as an
 # optional dependency. Pinned because its subcommands still move between minor
 # releases, and bin/ts-cat calls them by name.
-"npm:@lumis-sh/cli" = { version = "0.6.4", allow_low_downloads = true }
+"npm:@lumis-sh/cli" = { version = "0.6.17", allow_low_downloads = true }
 # Editor tooling invoked as bare binaries (editor LSP/formatters and the
 # bin/claude-format hook), never via `uv run`, so they must be on PATH globally.
 ruff = "latest"

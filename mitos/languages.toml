@@ -271,7 +271,7 @@ auto-format = true
 
 [[grammar]]
 name = "extempore"
-source = { git = "https://github.com/extemporelang/tree-sitter-extempore", rev = "b5fe5230092a4bf65eb2d37a2d75507d3cf2e320" }
+source = { git = "https://github.com/extemporelang/tree-sitter-extempore", rev = "af565e480db6db194ef59751bd15ccc227d89aa8" }
 
 [[grammar]]
 name = "mutt-compose"
@@ -281,4 +281,4 @@ source = { git = "https://github.com/benswift/tree-sitter-mutt-compose", rev = "
 # this is the first main-branch commit after that release carrying it.
 [[grammar]]
 name = "muttrc"
-source = { git = "https://github.com/neomutt/tree-sitter-muttrc", rev = "da8af7ba87b1bbe6d9e1606dfdc5eceb0fccc2dc" }
+source = { git = "https://github.com/neomutt/tree-sitter-muttrc", rev = "784363b43f36b51679250ba48ec3bddf5d7b1b96" }
