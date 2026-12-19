@@ -1,0 +1,18 @@
+[Unit]
+Description=Dictaphone server: voice notes from the phone, transcribed for the desk scan
+Documentation=file:///home/ben/projects/dictaphone/README.md
+# Listens on 127.0.0.1 only; `tailscale serve` publishes it to the tailnet
+# (the README has the command, which tailscaled remembers across restarts).
+# `mise exec` supplies the project's Python and uv, and the provider keys from
+# the untracked mise env.
+StartLimitIntervalSec=10min
+StartLimitBurst=5
+OnFailure=unit-oncall@%n.service
+
+[Service]
+ExecStart=/home/ben/.local/bin/mise exec --cd /home/ben/projects/dictaphone -- uv run --frozen --no-dev dictaphone serve
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
