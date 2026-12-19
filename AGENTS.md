@@ -57,8 +57,10 @@ it**: one enabled on a host that doesn't list it is a doctor failure.
 Paths with no symlink targets, so absent from the manifest: `bin/` (on `PATH`
 via `zshenv`), `launchd/` (installed by `dotfiles jobs`), `lib/` (bash helpers,
 and the Python the vault mirrors share), `tests/` (uv single-file tests, run
-directly: `./tests/test_mitos.py`), `backlog/` (Backlog.md tasks),
-`oxfmtrc.json` (shared markdown/TOML format config).
+directly: `./tests/test_mitos.py`), `backlog/` (Backlog.md tasks), `newsyslog/`
+(macOS log rotation, copied into place by hand), `oxfmtrc.json` (shared
+markdown/TOML format config), `mise.toml` and `mise.lock` (the checkout's own
+check tools, not the machine's).
 
 Editor and multiplexer config: `mitos/`, `ghostty/`, `rex/` (weddle runs the Rex
 server from `systemd/user/rex.service` with the binary from `bin/rex-install`;
@@ -83,16 +85,20 @@ overlay hasn't pushed breaks `dotfiles update` on every other machine.
 
 `.github/workflows/security.yml` runs ruff, ty, shellcheck, shfmt, the portable
 test suite, a lock audit (`scripts/audit-locks.py`) and gitleaks on every push.
-Its actions are pinned in `.github/workflows/actions.lock`: run
-`gh actions-lock` (`gh extension install github/gh-actions-lock`) after changing
-any `uses:` line. A tool the tests call must be installed there too; the mitos
-and `*_wiz` suites stay local (see the workflow).
+Its tools come from the checkout's `mise.toml` at the versions `mise.lock`
+fixes, which a shell in the checkout gets too: add a tool the checks or tests
+call there, then `mise lock`. Its actions are pinned in
+`.github/workflows/actions.lock`: run `gh actions-lock`
+(`gh extension install github/gh-actions-lock`) after changing any `uses:` line.
+The mitos and `*_wiz` suites stay local (see the workflow).
 
 ## Python
 
 - `bin/` tools are `uv run --script` with PEP 723 metadata and a committed
   `bin/<name>.lock`. After editing a dependency block, run
-  `uv lock --script bin/<name>` and commit the lock.
+  `uv lock --script bin/<name>` and commit the lock. Each block carries
+  `[tool.uv] exclude-newer = "7 days"`, so a lock never takes a release younger
+  than that.
 - **Adding a `bin/` tool means adding it to `extend-include` in `ruff.toml`** (a
   glob can't work --- it would drag the bash and swift scripts through the
   Python parser). `tests/test_uv_scripts.py` fails until it's listed and locked.
@@ -150,9 +156,10 @@ all ~300 grammars over the release's own.
 
 ## Formatting
 
-`bin/claude-format` is a `Write|Edit` hook running the same per-type formatters
-the editor runs on save (dispatch table in the script; mirrors
-`mitos/languages.toml`). Keep the two in sync.
+`bin/fmt-buffer` holds the one table of which formatter each language gets.
+Every `formatter` in `mitos/languages.toml` calls it, and so does
+`bin/claude-format`, the `Write|Edit` hook. **Add or change a formatter there**,
+never in `languages.toml` or the hook.
 
 ## Utilities (`bin/`)
 

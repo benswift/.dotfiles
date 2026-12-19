@@ -19,8 +19,11 @@ Bootstrap a new machine with:
 curl -fsSL https://raw.githubusercontent.com/benswift/.dotfiles/main/install.sh | bash
 ```
 
-This installs Homebrew and mise, clones the repo, creates symlinks, and installs
-mise-managed tools.
+This installs mise (and Homebrew on macOS), clones the repo, links the config
+into place, installs the mise-managed tools, builds the editor grammars and the
+wiz engine, and installs Claude Code and the agent skills. Then run
+`dotfiles update`, which clones the private overlay and starts the machine's
+scheduled jobs.
 
 ## Installation (manual)
 
@@ -78,11 +81,10 @@ phdconvenor, etc.) lives in a separate **private** repo,
 [`benswift/claude-plugin-personal`](https://github.com/benswift/claude-plugin-personal),
 loaded as a Claude Code plugin. The setup:
 
-- **Registered via `install.sh` / `dotfiles update`** using
-  `claude plugin marketplace add benswift/claude-plugin-personal` and
-  `claude plugin install --scope user ben@ben`, then enabled in
-  `claude/settings.json` via `enabledPlugins: {"ben@ben": true}` --- portable
-  across machines, no hardcoded paths.
+- **Registered via `install.sh` / `dotfiles update`**: `bin/sync-agent-config`
+  adds each marketplace in `claude/settings.json`'s `extraKnownMarketplaces` and
+  installs each plugin its `enabledPlugins` turns on --- portable across
+  machines, no hardcoded paths.
 - **Claude Code clones it** to `~/.claude/plugins/marketplaces/ben/` on first
   use. That clone is read-only: Claude Code re-clones it on every update. Edit,
   commit and push in the working checkout at `~/projects/claude-plugin-personal`
