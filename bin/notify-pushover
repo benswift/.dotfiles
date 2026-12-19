@@ -68,6 +68,7 @@ fi
 CURL_ARGS=(
     --silent --show-error --fail
     --max-time 10
+    --retry 3 --retry-delay 3 --retry-all-errors
     --form-string "token=$TOKEN"
     --form-string "user=$USER_KEY"
     --form-string "message=$MESSAGE"

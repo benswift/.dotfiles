@@ -79,7 +79,11 @@ def home(tmp_path: Path) -> Path:
     (bin_dir / "wiz").symlink_to(str(WIZ))
     (home / ".dotfiles").symlink_to(ROOT)
     mise = bin_dir / "mise"
-    mise.write_text(f'#!/bin/sh\ncat >/dev/null\necho "$@" >>"{tmp_path}/pages"\n')
+    mise.write_text(
+        "#!/bin/sh\ncat >/dev/null\n"
+        f'[ ! -e "{tmp_path}/pushover-down" ] || exit 1\n'
+        f'echo "$@" >>"{tmp_path}/pages"\n'
+    )
     mise.chmod(0o755)
     return home
 
@@ -220,6 +224,44 @@ def test_oncall_writes_once_a_day_onto_one_task(
     assert run(env, *git, "rev-parse", "HEAD") == run(
         env, *git, "rev-parse", "origin/main"
     )
+
+
+def test_oncall_pages_again_until_a_page_goes(
+    anu: tuple[Path, dict[str, str]], home: Path, tmp_path: Path
+) -> None:
+    """A page lost to an outage is sent at the key's next call, onto the task
+    already filed, and once it has gone the day's quiet holds."""
+    vault, env = anu
+    args = ("-t", "oncall", "sweep.service", "sweep.service failed on weddle")
+    (tmp_path / "pushover-down").touch()
+    task = oncall_file(env, home, "First failure.", *args)
+    assert oncall_file(env, home, "Still offline.", *args) == ""
+    assert pages(tmp_path) == []
+    (tmp_path / "pushover-down").unlink()
+    assert oncall_file(env, home, "Back online.", *args) == ""
+    assert oncall_file(env, home, "Minutes later.", *args) == ""
+    assert len(pages(tmp_path)) == 1
+    assert (vault / task).read_text().rstrip().endswith("First failure.")
+
+
+def test_oncall_pages_again_when_it_could_neither_file_nor_page(
+    anu: tuple[Path, dict[str, str]], home: Path, tmp_path: Path
+) -> None:
+    _vault, env = anu
+    (tmp_path / "vaults.toml").write_text("[vaults]\n")
+    oncall = [str(ROOT / "bin" / "oncall"), "file", "-n", "wiz-due", "wiz-due failed"]
+    (tmp_path / "pushover-down").touch()
+    for down in (True, False, False):
+        if not down:
+            (tmp_path / "pushover-down").unlink(missing_ok=True)
+        subprocess.run(
+            oncall,
+            input="Failed.",
+            text=True,
+            env={**env, "HOME": str(home)},
+            check=False,
+        )
+    assert len(pages(tmp_path)) == 1
 
 
 def test_oncall_waits_for_the_nth_call_in_a_row(

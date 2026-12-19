@@ -28,11 +28,12 @@
 # three lines; -q never pages. Pages are capped across keys, PUSH_CAP per
 # PUSH_WINDOW_MIN, then one page saying so and silence for the window, since
 # whole families of units fail together; the cap needs flock, so on macOS every
-# page goes. A page is best effort: the task is the record, the page only the
-# nudge towards it. When the task can't be filed (the vault is locked or
-# broken, or this host doesn't have it, as watson doesn't), the page is the
-# only word of the failure, so it goes whatever -q says, once per REARM_HOURS;
-# oncall exits 1, and the next call tries to file again.
+# page goes. A page Pushover didn't take (the network is often what failed) is
+# sent again at the key's next call, and each call after, until one goes. When
+# the task can't be filed (the vault is locked or broken, or this host doesn't
+# have it, as watson doesn't), the page is the only word of the failure, so it
+# goes whatever -q says, once per REARM_HOURS; oncall exits 1, and the next
+# call tries to file again.
 #
 # TAGS: always bot, plus each -t.
 #
@@ -47,9 +48,9 @@
 # which tasks are open, from whichever host filed them, so a prefix that
 # several hosts report under needs the host in it.
 #
-# STATE: $XDG_STATE_HOME/oncall/<key>.filed (when this host last wrote or paged
-# for the key) and <key>.count (-c's calls so far), each with the key on its
-# second line. Losing it costs one early repeat.
+# STATE: $XDG_STATE_HOME/oncall/<key>.filed (when this host last wrote for the
+# key, and whether its page went) and <key>.count (-c's calls so far), each
+# with the key on its second line. Losing it costs one early repeat.
 #
 # Bash 3.2 and BSD date: launchd-run calls this on macOS.
 
@@ -119,6 +120,8 @@ push_seq() {
     printf '%s' "$count"
 }
 
+# Fails only when Pushover didn't take the page; one the cap holds back was
+# covered by the burst page.
 page() { # <title> <text>
     local n=1
     if command -v flock >/dev/null; then
@@ -138,7 +141,8 @@ page() { # <title> <text>
     if printf '%s' "$text" | mise exec -- notify-pushover --title "$title" >/dev/null 2>>"$LOG"; then
         say "paged '$title'"
     else
-        say "pushover failed for '$title' --- the task is still filed"
+        say "pushover failed for '$title' --- the next call for the key pages again"
+        return 1
     fi
 }
 
@@ -233,8 +237,9 @@ if ((after > 1)); then
     fi
 fi
 
-# What this host last did for the key: wrote its task (filed), or paged
-# because it couldn't (unfiled).
+# What this host last did for the key: wrote its task and paged (filed), wrote
+# it with the page still to go (unpaged), or paged because it couldn't write
+# (unfiled).
 last=0
 state=""
 [[ -f "$stamp" ]] && read -r last state <"$stamp"
@@ -245,6 +250,13 @@ if [[ -n "$fresh" && "$state" == filed && -z "$always" ]]; then
     say "$key: again within ${REARM_HOURS}h; nothing written"
     exit 0
 fi
+page_text="${page_text:-$(printf '%s\n' "$body" | tail -3)}"
+if [[ -n "$fresh" && "$state" == unpaged && -z "$always" ]]; then
+    if page "oncall: $key" "$page_text"; then
+        printf '%s filed\n%s\n' "$last" "$key" >"$stamp"
+    fi
+    exit 0
+fi
 
 was_open="$(open_tasks "$key" | head -1)"
 if ! task="$(printf '%s\n' "$body" | wiz add anu task -json \
@@ -252,11 +264,11 @@ if ! task="$(printf '%s\n' "$body" | wiz add anu task -json \
     -title "$title" -set status=open -set "tags=[$tags]" -set "unit=$key" 2>>"$LOG" |
     jq -r '.paths[0]')" || [[ -z "$task" || "$task" == null ]]; then
     say "$key: FAILED to file a task --- the caller's log is the only record"
-    if [[ -z "$fresh" ]]; then
-        printf '%s unfiled\n%s\n' "$now" "$key" >"$stamp"
-        page "oncall: $key (no task filed)" "$title
+    # Stamped only once the page has gone: it is the only word of this.
+    if [[ -z "$fresh" ]] && page "oncall: $key (no task filed)" "$title
 No task could be filed from $(hostname -s); see $LOG there.
-$(printf '%s\n' "$body" | tail -3)"
+$(printf '%s\n' "$body" | tail -3)"; then
+        printf '%s unfiled\n%s\n' "$now" "$key" >"$stamp"
     fi
     exit 1
 fi
@@ -270,8 +282,11 @@ printf '%s\n' "$task"
 # Page before sharing, which reaches the network and can be slow. A write
 # that follows a fresh unfiled page was paged then.
 if [[ -z "$fresh" || -n "$always" ]]; then
-    printf '%s filed\n%s\n' "$now" "$key" >"$stamp"
-    [[ -n "$quiet" ]] || page "oncall: $key" "${page_text:-$(printf '%s\n' "$body" | tail -3)}"
+    paged=filed
+    if [[ -z "$quiet" ]] && ! page "oncall: $key" "$page_text"; then
+        paged=unpaged
+    fi
+    printf '%s %s\n%s\n' "$now" "$paged" "$key" >"$stamp"
 else
     printf '%s filed\n%s\n' "$last" "$key" >"$stamp"
 fi
