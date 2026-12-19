@@ -101,41 +101,21 @@ clone_dotfiles() {
     fi
 }
 
-setup_symlinks() {
-    info "Setting up symlinks..."
+apply_dotfiles() {
+    info "Linking config, installing tools and running the builds..."
+    # Shims, so each tool `mise install` adds is on PATH for the steps that
+    # follow it, here and in `dotfiles apply`.
+    export PATH="$HOME/.local/share/mise/shims:$PATH"
     # bin/dotfiles is a uv script, and uv comes from the mise config this very
-    # step links into place, so borrow one for the first run.
-    mise exec uv@latest -- "$DOTFILES_DIR/bin/dotfiles" link ||
-        warn "some links failed --- clear the conflicts above, then run 'dotfiles link'"
-}
-
-install_mise_tools() {
-    info "Installing mise-managed tools..."
-    eval "$(mise activate bash)"
-    mise install --yes
-}
-
-install_mitos_grammars() {
-    info "Building mitos's custom grammars..."
-    eval "$(mise activate bash)"
-    # mise installs mitos itself; this builds the grammars mitos/languages.toml
-    # adds, which the release doesn't carry.
-    "$DOTFILES_DIR/bin/mitos-grammars" ||
-        warn "mitos grammar build failed --- run 'mitos-grammars' once the machine is set up"
-}
-
-install_wiz() {
-    info "Building the wiz engine from source..."
-    eval "$(mise activate bash)"
-    # Built from the engine's main rather than installed from a vault's pin;
-    # bin/wiz-build's header says why.
-    "$DOTFILES_DIR/bin/wiz-build" ||
-        warn "wiz build failed --- run 'wiz-build' once the machine can reach gitlab.anu.edu.au"
+    # step links into place, so borrow one for the first run. --no-jobs: the
+    # jobs wait for the first `dotfiles update`, which brings the private
+    # overlay they run from.
+    mise exec uv@latest -- "$DOTFILES_DIR/bin/dotfiles" apply --no-jobs ||
+        warn "some steps failed --- see the marks above, then run 'dotfiles apply'"
 }
 
 setup_previewers() {
     info "Installing yazi plugins..."
-    eval "$(mise activate bash)"
     # piper.yazi, pinned in yazi/package.toml; yazi/yazi.toml routes previews
     # through it into bin/ts-cat
     ya pkg install || warn "ya pkg install failed --- yazi previews will use the built-in previewer"
@@ -162,11 +142,6 @@ install_agent_skills() {
     # "universal" is ~/.agents/skills, the directory Codex reads.
     mise exec -- npx --yes skills add vercel-labs/agent-browser \
         --global --agent universal --yes
-}
-
-sync_agent_config() {
-    info "Synchronising AI agent configuration..."
-    "$DOTFILES_DIR/bin/sync-agent-config"
 }
 
 main() {
@@ -203,14 +178,11 @@ main() {
     install_mosh
     install_mise
     clone_dotfiles
-    setup_symlinks
-    install_mise_tools
-    install_mitos_grammars
-    install_wiz
-    setup_previewers
+    # Before apply, whose agent config sync registers plugins with it.
     install_claude
+    apply_dotfiles
+    setup_previewers
     install_agent_skills
-    sync_agent_config
 
     echo ""
     info "Bootstrap complete!"
