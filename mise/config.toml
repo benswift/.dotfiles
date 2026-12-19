@@ -64,10 +64,8 @@ rclone = "latest"
 # The private overlay's backups. Pinned, not latest: every host reads and
 # writes the same repo, so a new release should land deliberately.
 restic = "0.19.1"
-# mergiraf is Codeberg-only (no GitHub releases, not in mise's registry), so
-# it's the one formatter here with no cross-platform prebuilt binary --- cargo
-# compiles it everywhere. The rest below pull prebuilt release binaries.
-"cargo:mergiraf" = "latest"
+# mergiraf's releases are on Codeberg, which mise's forgejo backend reads.
+"forgejo:mergiraf/mergiraf" = "latest"
 oxipng = "latest"
 "github:WGUNDERWOOD/tex-fmt" = "latest"
 flyctl = "latest"
