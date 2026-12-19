@@ -761,8 +761,8 @@ def check_rex(machine: Machine) -> Iterator[Result]:
     else:
         yield bad(
             f"rex server runs {serving}, {installed} is installed --- systemctl --user"
-            " restart rex (tabs reopen and Claude Code sessions resume; turns and"
-            " tasks still running are lost)"
+            " restart rex (tabs are restored and Claude Code resumes in each;"
+            " running turns, tasks and other programs end)"
         )
 
 

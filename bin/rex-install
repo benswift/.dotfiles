@@ -11,9 +11,11 @@
 # Rex.app instead.
 #
 # A running server keeps its old binary until restarted
-# (`systemctl --user restart rex`). Rex then reopens every tab and resumes the
-# Claude Code session in each, so a restart costs only what was running at the
-# time: an agent's turn in progress, a background task, a command in a shell.
+# (`systemctl --user restart rex`). A restart ends every program in every
+# pane. Rex then restores the sessions, tabs and panes, each with a new shell
+# in its directory, and resumes Claude Code in its conversation; a turn or
+# background task that was running, Codex and any other program don't come back
+# (https://www.superlogical.com/rex/docs/features/session-restore.md).
 #
 # Usage:
 #   rex-install                    install the channel's latest (no-op if current)
@@ -107,5 +109,5 @@ install -D -m 0755 "$dir/rex" "$REX"
 info "Installed rex $version into $REX"
 if [[ -n "$have_commit" ]]; then
     warn "a running Rex server keeps the old version until restarted (systemctl --user restart rex)"
-    info "Rex reopens its tabs and resumes their Claude Code sessions; turns and tasks still running are lost"
+    info "Rex restores its tabs and resumes Claude Code in each; running turns, tasks and other programs end"
 fi
