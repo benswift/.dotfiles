@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+# fmt-buffer --- format one buffer, stdin -> stdout. This is the one table of
+# which formatter each language gets: every `formatter` in mitos/languages.toml
+# calls it, and so does bin/claude-format, so a save in the editor and an edit
+# by an agent produce the same bytes.
+#
+# Usage: fmt-buffer [--as <language>] <absolute-path>
+#        fmt-buffer --language <absolute-path>   (print the language, format nothing)
+#        fmt-buffer --languages                  (list the languages it formats)
+#
+# <language> is a mitos language name. The editor knows it and passes --as;
+# without it the language comes from the path, then from the buffer's shebang
+# (the tools in bin/ are extensionless). A buffer in no language here passes
+# through unchanged, and so does one whose formatter isn't installed. A
+# formatter that fails leaves stdout empty, puts its message on stderr and
+# exits non-zero, which the editor shows and the hook hands to the agent.
+set -euo pipefail
+
+LANGUAGES=(markdown mdx toml typst latex astro typescript tsx javascript jsx
+    python elixir heex rust extempore bash)
+
+lang="" mode=format
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+    --as)
+        lang="${2:?--as needs a language}"
+        shift 2
+        ;;
+    --language)
+        mode=language
+        shift
+        ;;
+    --languages)
+        printf '%s\n' "${LANGUAGES[@]}"
+        exit 0
+        ;;
+    -h | --help)
+        sed -n '/^# Usage:/,/^#$/s/^# \{0,1\}//p' "$0"
+        exit 0
+        ;;
+    *) break ;;
+    esac
+done
+f="${1:?usage: fmt-buffer [--as <language>] <absolute-path>}"
+
+src="$(mktemp)" out="$(mktemp)"
+trap 'rm -f "$src" "$out"' EXIT
+cat >"$src"
+
+# The language a path names, or the one its buffer's shebang does. Only the
+# first line of the first 200 bytes is read, so a binary costs nothing.
+language_of() {
+    local first
+    case "$f" in
+    */backlog/*.md) ;; # the Backlog.md CLI owns these files' serialisation
+    *.mdx) echo mdx ;;
+    *.md | *.markdown | *.mkd | *.mkdn | *.mdwn | *.mdown | *.markdn | *.mdtxt | *.mdtext) echo markdown ;;
+    *.workbook | */PULLREQ_EDITMSG | *.deck.svx) echo markdown ;;
+    *.toml) echo toml ;;
+    *.typ) echo typst ;;
+    *.tex) echo latex ;;
+    *.astro) echo astro ;;
+    *.ts | *.mts | *.cts) echo typescript ;;
+    *.tsx) echo tsx ;;
+    *.js | *.mjs | *.cjs) echo javascript ;;
+    *.jsx) echo jsx ;;
+    *.py) echo python ;;
+    *.ex | *.exs) echo elixir ;;
+    *.heex) echo heex ;;
+    *.rs) echo rust ;;
+    *.xtm) echo extempore ;;
+    *.sh | *.bash | *.zsh) echo bash ;;
+    *)
+        first="$(head -c 200 "$src" | head -1)"
+        if [[ "$first" == '#!'*python* || "$first" == '#!'*'uv run'* ]]; then
+            echo python
+        elif [[ "$first" =~ ^'#!'.*[/\ ](ba|z)?sh([[:space:]]|$) ]]; then
+            echo bash
+        fi
+        ;;
+    esac
+}
+
+# Nearest directory at or above the buffer's that holds the file $1.
+root_with() {
+    local dir
+    dir="$(dirname "$f")"
+    while :; do
+        [[ -f "$dir/$1" ]] && {
+            printf '%s\n' "$dir"
+            return 0
+        }
+        [[ "$dir" == "/" ]] && return 1
+        dir="$(dirname "$dir")"
+    done
+}
+
+[[ -n "$lang" ]] || lang="$(language_of)"
+if [[ "$mode" == language ]]; then
+    [[ -z "$lang" ]] || printf '%s\n' "$lang"
+    exit 0
+fi
+
+# cmd is the formatter, reading the buffer on stdin; cwd is where it runs.
+cmd=() cwd=""
+case "$lang" in
+# oxfmt-prose takes a synthetic name that picks oxfmt's parser, and the real
+# path for the project's ignorePatterns (its header has the detail).
+markdown) cmd=(oxfmt-prose --stdin-filepath file.md "$f") ;;
+mdx) cmd=(oxfmt-prose --stdin-filepath file.mdx "$f") ;;
+toml) cmd=(oxfmt-prose --stdin-filepath file.toml "$f") ;;
+typst) cmd=(typstyle --wrap-text) ;;
+latex) cmd=(tex-fmt --stdin) ;;
+# Code takes the project's own oxfmt and config, not the prose one.
+astro | typescript | tsx | javascript | jsx) cmd=(oxfmt-project "$f") ;;
+# --force-exclude makes ruff honour ruff.toml's exclude list for a path that
+# arrives as --stdin-filename; an excluded buffer comes back unchanged.
+python) cmd=(ruff format --force-exclude --stdin-filename "$f" -) ;;
+# mix format needs the project's .formatter.exs, so it runs from the mix root.
+# Outside a mix project there is nothing to format with.
+elixir | heex)
+    if cwd="$(root_with mix.exs)"; then
+        cmd=(mix format --stdin-filename "$f" -)
+    fi
+    ;;
+# rustfmt on stdin assumes edition 2015; cargo fmt reads the crate's, so do
+# the same from the nearest Cargo.toml (2021 without one).
+rust)
+    edition=2021
+    if crate="$(root_with Cargo.toml)"; then
+        found="$(sed -n 's/^[[:space:]]*edition[[:space:]]*=[[:space:]]*"\([0-9]*\)".*/\1/p' "$crate/Cargo.toml" | head -1)"
+        [[ -z "$found" ]] || edition="$found"
+    fi
+    cmd=(rustfmt --edition "$edition" --emit stdout)
+    ;;
+extempore) cmd=(extempore fmt) ;;
+# --filename tells shfmt which file stdin stands for, so it picks the dialect
+# (bash, sh, zsh) from the extension or shebang.
+bash) cmd=(shfmt -i 4 --filename "$f") ;;
+"") ;;
+*)
+    echo "fmt-buffer: no formatter for language '$lang'" >&2
+    exit 2
+    ;;
+esac
+
+if ((${#cmd[@]} == 0)) || ! command -v "${cmd[0]}" &>/dev/null; then
+    cat "$src"
+    exit 0
+fi
+
+if [[ -n "$cwd" ]]; then
+    cd "$cwd"
+fi
+"${cmd[@]}" <"$src" >"$out"
+cat "$out"

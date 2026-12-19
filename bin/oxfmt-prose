@@ -1,21 +1,15 @@
 #!/usr/bin/env bash
-# oxfmt-helix --- run oxfmt with the global dotfiles config, portably, and
+# oxfmt-prose --- run oxfmt with the global dotfiles config, portably, and
 # refuse the three MDX outputs prettier's markdown printer gets wrong.
 #
-# Usage: oxfmt-helix --stdin-filepath <name> [buffer-path]   (stdin -> stdout)
+# Usage: oxfmt-prose --stdin-filepath <name> [buffer-path]   (stdin -> stdout)
 #
 # <name> is a synthetic file name (file.md, file.mdx, file.toml) that picks
 # oxfmt's parser --- the real name can't, since PULLREQ_EDITMSG and *.deck.svx
-# are markdown to Helix but not to oxfmt. [buffer-path] is the real file, if
+# are markdown to mitos but not to oxfmt. [buffer-path] is the real file, if
 # known: when the project's .oxfmtrc.json excludes it via ignorePatterns, the
-# buffer passes through untouched (see ignored() below). Helix passes it as
-# %{file_path_absolute}; bin/claude-format passes the edited path.
-#
-# Helix passes formatter args verbatim (no shell), and oxfmt expands neither ~
-# nor $HOME, so the config path can't be templated in languages.toml. This
-# wrapper is the shell layer that expands $HOME (/Users/ben on macOS,
-# /home/ben on Linux). Referenced as the markdown/mdx/toml formatter in
-# mitos/languages.toml (which helix reads too), and by bin/claude-format.
+# buffer passes through untouched (see ignored() below). bin/fmt-buffer calls
+# this for markdown, MDX and TOML.
 #
 # MDX carries three failure modes, all of them prettier's markdown printer and
 # all reproduced by oxfmt (prettier/prettier#6274, #13586 --- the workaround

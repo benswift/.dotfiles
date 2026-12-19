@@ -14,8 +14,9 @@
 #
 # Usage: oxfmt-project <buffer-path>   (reads stdin, writes stdout)
 #
-# Helix's astro, typescript and javascript formatters (helix/languages.toml)
-# and bin/claude-format both call this --- keep the three in sync.
+# bin/fmt-buffer calls this for astro, typescript and javascript: the dotfiles
+# oxfmt config is tuned for prose (80 columns, proseWrap), and code takes the
+# project's .oxfmtrc.json or oxfmt's own defaults (100 columns).
 set -euo pipefail
 
 f="${1:?usage: oxfmt-project <buffer-path>}"

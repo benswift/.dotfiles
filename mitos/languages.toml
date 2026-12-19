@@ -1,3 +1,11 @@
+# Every formatter is bin/fmt-buffer, which holds the table of what formats each
+# language and is what bin/claude-format runs too; `--as` names the entry. The
+# path is %{file_path_absolute}, never %{buffer_name}: mitos runs a formatter
+# from the document's directory, but %{buffer_name} is relative to mitos's own
+# cwd, so from anywhere but the project root it names a file that doesn't
+# exist. Python, Elixir and Rust have no entry: their language servers format
+# with the same tools fmt-buffer runs.
+
 [[language]]
 name = "python"
 language-servers = ["ruff", "ty"]
@@ -35,7 +43,7 @@ args = ["--stdio"]
 # [language-server.harper-ls.config.harper-ls]
 # dialect = "Australian"
 
-# astromotion decks: formatted like any other MDX --- oxfmt-helix carries the
+# astromotion decks: formatted like any other MDX --- oxfmt-prose carries the
 # three guards that make a deck safe to reflow (see its header), including the
 # one that matters most here: two adjacent `{/* _class: … */}` / `{/* _id: … */}`
 # comments must not be folded onto one line, or astromotion stops matching them
@@ -53,9 +61,9 @@ grammar = "markdown"
 language-servers = ["marksman"]
 file-types = [{ glob = "*.deck.mdx" }, { glob = "**/decks/**/*.mdx" }]
 auto-format = true
-formatter = { command = "oxfmt-helix", args = [
-  "--stdin-filepath",
-  "file.mdx",
+formatter = { command = "fmt-buffer", args = [
+  "--as",
+  "mdx",
   "%{file_path_absolute}",
 ] }
 
@@ -64,7 +72,7 @@ formatter = { command = "oxfmt-helix", args = [
 # formatting one reflows the whole file and rewrites the quoting, turning a
 # one-line edit into a 30-line diff the CLI will churn back. Every repo using
 # Backlog.md already excludes `backlog/` in its .oxfmtrc.json, so this only
-# teaches Helix what `pnpm format` and the claude-format hook already know.
+# teaches mitos what `pnpm format` and the claude-format hook already know.
 # Highlighting/injections inherit from markdown via
 # mitos/runtime/queries/backlog-task/
 [[language]]
@@ -87,9 +95,9 @@ grammar = "markdown"
 language-servers = ["wiz", "marksman"]
 file-types = [{ glob = "**/vaults/wiz-*/**/*.md" }]
 auto-format = true
-formatter = { command = "oxfmt-helix", args = [
-  "--stdin-filepath",
-  "file.md",
+formatter = { command = "fmt-buffer", args = [
+  "--as",
+  "markdown",
   "%{file_path_absolute}",
 ] }
 
@@ -112,9 +120,9 @@ grammar = "markdown"
 language-servers = ["marksman"]
 auto-format = true
 file-types = ["mdx"]
-formatter = { command = "oxfmt-helix", args = [
-  "--stdin-filepath",
-  "file.mdx",
+formatter = { command = "fmt-buffer", args = [
+  "--as",
+  "mdx",
   "%{file_path_absolute}",
 ] }
 
@@ -136,80 +144,95 @@ file-types = [
   { glob = "PULLREQ_EDITMSG" },
   { glob = "*.deck.svx" },
 ]
-formatter = { command = "oxfmt-helix", args = [
-  "--stdin-filepath",
-  "file.md",
+formatter = { command = "fmt-buffer", args = [
+  "--as",
+  "markdown",
   "%{file_path_absolute}",
 ] }
 
-# bash also covers sh and zsh files: shfmt picks the dialect from the
-# extension or shebang of the path it is given.
+# bash also covers sh and zsh files.
 [[language]]
 name = "bash"
 auto-format = true
-formatter = { command = "shfmt", args = [
-  "-i",
-  "4",
-  "--filename",
+formatter = { command = "fmt-buffer", args = [
+  "--as",
+  "bash",
   "%{file_path_absolute}",
 ] }
 
 [[language]]
 name = "latex"
 auto-format = true
-formatter = { command = "tex-fmt", args = ["--stdin"] }
+formatter = { command = "fmt-buffer", args = [
+  "--as",
+  "latex",
+  "%{file_path_absolute}",
+] }
 
 [[language]]
 name = "typst"
 auto-format = true
-formatter = { command = "typstyle", args = ["--wrap-text"] }
+formatter = { command = "fmt-buffer", args = [
+  "--as",
+  "typst",
+  "%{file_path_absolute}",
+] }
 
 [[language]]
 name = "toml"
 auto-format = true
-formatter = { command = "oxfmt-helix", args = [
-  "--stdin-filepath",
-  "file.toml",
+formatter = { command = "fmt-buffer", args = [
+  "--as",
+  "toml",
   "%{file_path_absolute}",
 ] }
 
-# astro, typescript and javascript: the project's own oxfmt, through
-# bin/oxfmt-project, not oxfmt-helix --- the dotfiles config is tuned for
-# prose, and code takes the project's .oxfmtrc.json or oxfmt's defaults (100
-# columns). oxfmt formats .astro only with packages from the project
-# (its `astro` option in .oxfmtrc.json), which a global oxfmt can't load; the
-# wrapper finds the project's binary, falls back to the global one, and passes
-# the buffer through if neither works. bin/claude-format calls the same
-# wrapper.
-#
-# Formatter paths are %{file_path_absolute}, never %{buffer_name}: helix runs
-# a formatter from the document's directory, but %{buffer_name} is relative to
-# helix's own cwd, so from anywhere but the project root it names a file that
-# doesn't exist.
+# astro, typescript and javascript take the project's own oxfmt
+# (bin/oxfmt-project's header says why).
 [[language]]
 name = "astro"
 auto-format = true
-formatter = { command = "oxfmt-project", args = ["%{file_path_absolute}"] }
+formatter = { command = "fmt-buffer", args = [
+  "--as",
+  "astro",
+  "%{file_path_absolute}",
+] }
 
 [[language]]
 name = "typescript"
 auto-format = true
-formatter = { command = "oxfmt-project", args = ["%{file_path_absolute}"] }
+formatter = { command = "fmt-buffer", args = [
+  "--as",
+  "typescript",
+  "%{file_path_absolute}",
+] }
 
 [[language]]
 name = "tsx"
 auto-format = true
-formatter = { command = "oxfmt-project", args = ["%{file_path_absolute}"] }
+formatter = { command = "fmt-buffer", args = [
+  "--as",
+  "tsx",
+  "%{file_path_absolute}",
+] }
 
 [[language]]
 name = "javascript"
 auto-format = true
-formatter = { command = "oxfmt-project", args = ["%{file_path_absolute}"] }
+formatter = { command = "fmt-buffer", args = [
+  "--as",
+  "javascript",
+  "%{file_path_absolute}",
+] }
 
 [[language]]
 name = "jsx"
 auto-format = true
-formatter = { command = "oxfmt-project", args = ["%{file_path_absolute}"] }
+formatter = { command = "fmt-buffer", args = [
+  "--as",
+  "jsx",
+  "%{file_path_absolute}",
+] }
 
 [language-server.mutt-compose-lsp]
 command = "mutt-compose-lsp"
@@ -239,7 +262,11 @@ comment-token = ";"
 block-comment-tokens = { start = "#|", end = "|#" }
 indent = { tab-width = 2, unit = "  " }
 language-servers = ["extempore"]
-formatter = { command = "extempore", args = ["fmt"] }
+formatter = { command = "fmt-buffer", args = [
+  "--as",
+  "extempore",
+  "%{file_path_absolute}",
+] }
 auto-format = true
 
 [[grammar]]
@@ -250,7 +277,7 @@ source = { git = "https://github.com/extemporelang/tree-sitter-extempore", rev =
 name = "mutt-compose"
 source = { git = "https://github.com/benswift/tree-sitter-mutt-compose", rev = "c0558cc601b8407fe84907f230a7595fdece1836" }
 
-# The upstream 0.1.4 tag omits generated src/parser.c, which Helix requires;
+# The upstream 0.1.4 tag omits generated src/parser.c, which mitos requires;
 # this is the first main-branch commit after that release carrying it.
 [[grammar]]
 name = "muttrc"

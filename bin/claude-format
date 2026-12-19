@@ -1,157 +1,63 @@
 #!/usr/bin/env bash
 # claude-format --- Claude Code PostToolUse hook (Write|Edit): format the
-# edited file with the same formatter invocations the editor (mitos, or helix,
-# which reads the same languages.toml) uses on save, so Claude and the editor
-# never leave formatting-only git diffs behind.
+# edited file with bin/fmt-buffer, the formatter table the editor's save uses
+# too, so Claude and the editor never leave formatting-only git diffs behind.
 #
-# Keep the dispatch table in sync with ~/.dotfiles/mitos/languages.toml ---
-# same commands, same args, same exclusions.
-#
-# Reads the hook JSON payload on stdin and extracts the file path.
+# Reads the hook JSON payload on stdin and extracts the file path. A formatter
+# that fails (a syntax error in the file, usually) leaves the file as written
+# and exits 2 with the formatter's message, which Claude Code shows the agent.
 set -euo pipefail
 
 f="$(jq -r '.tool_input.file_path // .tool_response.filePath // empty')"
 [[ -n "$f" && -f "$f" ]] || exit 0
 
-# Absolute, so formatters that walk up from it (mix, cargo, oxfmt-helix's
-# ignorePatterns probe) can cd elsewhere and still read it.
+# Absolute, so formatters that run from another directory can still read it.
 f="$(cd "$(dirname "$f")" && pwd -P)/$(basename "$f")"
+bin="$(dirname "$0")"
 
-# Run a stdin->stdout formatter exactly as Helix would; write back only on
-# success and only if the output differs (cat > preserves inode/permissions).
-# Missing formatters are skipped silently, matching Helix's behaviour.
-fmt() {
-    command -v "$1" &>/dev/null || return 0
-    local tmp
-    tmp="$(mktemp)"
-    if "$@" <"$f" >"$tmp" 2>/dev/null && ! cmp -s "$tmp" "$f"; then
-        cat "$tmp" >"$f"
-    fi
-    rm -f "$tmp"
-}
+# fmt-buffer is handed the path as a name and reads the buffer from stdin, so
+# SC2094's read-and-write-the-same-file warning doesn't apply below.
+# shellcheck disable=SC2094
+lang="$("$bin/fmt-buffer" --language "$f" <"$f")"
+[[ -n "$lang" ]] || exit 0
 
-# mix format needs the project's .formatter.exs; walk up to the mix root.
-# expert formats via mix format, so this matches Helix output.
-fmt_mix() {
-    command -v mix &>/dev/null || return 0
+# A project can turn a language's format-on-save off in its own
+# .mitos/languages.toml (`auto-format = false`), e.g. a co-author's repo whose
+# files must not be reflowed. The editor honours that, so the hook does too.
+# Only the nearest such directory counts, as the editor takes the nearest one
+# as its workspace. Python comes from uv: macOS's own python3 has no tomllib.
+autoformat_off() {
     local dir
     dir="$(dirname "$f")"
     while [[ "$dir" != "/" ]]; do
-        if [[ -f "$dir/mix.exs" ]]; then
-            (cd "$dir" && mix format "$f" 2>/dev/null) || true
-            return 0
-        fi
-        dir="$(dirname "$dir")"
-    done
-}
-
-# rustfmt formats via stdin like Helix's rust-analyzer does on save, but
-# rustfmt from stdin defaults to edition 2015; match cargo fmt by reading
-# the crate edition from the nearest Cargo.toml (default 2021 if absent).
-fmt_rust() {
-    command -v rustfmt &>/dev/null || return 0
-    local dir ed=2021 found
-    dir="$(dirname "$f")"
-    while [[ "$dir" != "/" ]]; do
-        if [[ -f "$dir/Cargo.toml" ]]; then
-            found="$(sed -n 's/^[[:space:]]*edition[[:space:]]*=[[:space:]]*"\([0-9]*\)".*/\1/p' "$dir/Cargo.toml" | head -1 || true)"
-            [[ -n "$found" ]] && ed="$found"
-            break
-        fi
-        dir="$(dirname "$dir")"
-    done
-    fmt rustfmt --edition "$ed" --emit stdout
-}
-
-# Is this a Python file wearing no extension? The tools in bin/ are executable
-# and extensionless, and Helix detects them as Python from the shebang and
-# formats them on save --- so without this the hook and the editor disagree,
-# and whether a script is formatted depends on which one touched it last. That
-# is exactly the drift this hook exists to prevent.
-#
-# Bounded read: only the first line of the first 200 bytes, so pointing this at
-# a large binary costs nothing.
-is_python_shebang() {
-    local first
-    first="$(head -c 200 -- "$f" 2>/dev/null | head -1)"
-    case "$first" in
-    '#!'*python*) return 0 ;;   # #!/usr/bin/env python3
-    '#!'*'uv run'*) return 0 ;; # #!/usr/bin/env -S uv run --script
-    *) return 1 ;;
-    esac
-}
-
-# The same question for shell: bin/ scripts are extensionless too. Matches a
-# sh, bash or zsh interpreter, direct or through env.
-is_shell_shebang() {
-    local first
-    first="$(head -c 200 -- "$f" 2>/dev/null | head -1)"
-    [[ "$first" =~ ^'#!'.*[/\ ](ba|z)?sh([[:space:]]|$) ]]
-}
-
-# --filename tells shfmt which file stdin stands for, so it picks the dialect
-# (bash, sh, zsh) from the extension or shebang as it would for a path.
-fmt_shfmt() { fmt shfmt -i 4 --filename "$f"; }
-
-# --force-exclude makes ruff honour the exclude list in ruff.toml even though
-# the path arrives via --stdin-filename. Without it the hook reformats files
-# the config says to leave alone, such as a file vendored verbatim from
-# upstream. On an excluded path ruff echoes its input back unchanged, so fmt's
-# cmp finds no difference and writes nothing.
-fmt_ruff() { fmt ruff format --force-exclude --stdin-filename "$f" -; }
-
-# Astro, TypeScript and JavaScript go through the project's own oxfmt (see
-# bin/oxfmt-project), not oxfmt-helix: the dotfiles config is tuned for prose
-# (80 columns, proseWrap), and code takes the project's .oxfmtrc.json or
-# oxfmt's own defaults (100 columns). Helix's formatters for these languages
-# call the same wrapper, so the two can't drift.
-fmt_oxfmt_code() { fmt oxfmt-project "$f"; }
-
-# A project can turn a language's format-on-save off in its own
-# .mitos/languages.toml or .helix/languages.toml (`auto-format = false`), e.g.
-# a co-author's repo whose files must not be reflowed. The editors honour that,
-# so the hook must too. Only the nearest such directory counts, as the editors
-# use the nearest one as their workspace.
-editor_autoformat_off() {
-    local dir file
-    dir="$(dirname "$f")"
-    while [[ "$dir" != "/" ]]; do
-        for file in "$dir/.mitos/languages.toml" "$dir/.helix/languages.toml"; do
-            [[ -f "$file" ]] || continue
-            python3 -I -c '
+        if [[ -f "$dir/.mitos/languages.toml" ]]; then
+            uv run --no-project --quiet --python '>=3.12' python -I -c '
 import sys, tomllib
 langs = tomllib.load(open(sys.argv[1], "rb")).get("language", [])
 sys.exit(0 if any(l.get("name") == sys.argv[2] and l.get("auto-format") is False for l in langs) else 1)
-' "$file" "$1"
+' "$dir/.mitos/languages.toml" "$lang"
             return
-        done
+        fi
         dir="$(dirname "$dir")"
     done
     return 1
 }
+if autoformat_off; then
+    exit 0
+fi
 
-case "$f" in
-*/backlog/*.md) ;; # Backlog.md CLI owns these files' serialisation
-*.md | *.markdown | *.deck.svx) fmt oxfmt-helix --stdin-filepath file.md "$f" ;;
-*.mdx) fmt oxfmt-helix --stdin-filepath file.mdx "$f" ;;
-*.typ) fmt typstyle --wrap-text ;;
-*.tex) editor_autoformat_off latex || fmt tex-fmt --stdin ;;
-*.toml) fmt oxfmt-helix --stdin-filepath file.toml "$f" ;;
-*.astro | *.ts | *.tsx | *.mts | *.cts | *.js | *.jsx | *.mjs | *.cjs) fmt_oxfmt_code ;;
-*.py) fmt_ruff ;;
-*.ex | *.exs | *.heex) fmt_mix ;;
-*.rs) fmt_rust ;;
-*.xtm) fmt extempore fmt ;;
-*.sh | *.bash | *.zsh) fmt_shfmt ;;
-*)
-    # No extension this table knows. Python and shell scripts hide here;
-    # everything else (swift, plain text) falls through untouched.
-    if is_python_shebang; then
-        fmt_ruff
-    elif is_shell_shebang; then
-        fmt_shfmt
-    fi
-    ;;
-esac
+out="$(mktemp)" err="$(mktemp)"
+trap 'rm -f "$out" "$err"' EXIT
+# shellcheck disable=SC2094
+if ! "$bin/fmt-buffer" --as "$lang" "$f" <"$f" >"$out" 2>"$err"; then
+    {
+        echo "claude-format: the $lang formatter failed on $f, which is left as written:"
+        tail -n 15 "$err"
+    } >&2
+    exit 2
+fi
 
-exit 0
+# cat > keeps the file's inode and permissions.
+if ! cmp -s "$out" "$f"; then
+    cat "$out" >"$f"
+fi
