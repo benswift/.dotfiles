@@ -6,8 +6,10 @@
 set -euo pipefail
 
 input=$(cat)
-cwd=$(jq -r '.workspace.current_dir // .cwd // ""' <<<"$input")
-model=$(jq -r '.model.display_name // ""' <<<"$input")
+{
+    IFS= read -r cwd
+    IFS= read -r model
+} < <(jq -r '(.workspace.current_dir // .cwd // ""), (.model.display_name // "")' <<<"$input")
 
 # Shorten cwd to "~" for $HOME or the basename otherwise (zsh's %1~).
 if [[ "$cwd" == "$HOME" ]]; then
@@ -21,16 +23,19 @@ fi
 branch=""
 [[ -n "$cwd" && -d "$cwd" ]] && branch=$(git -C "$cwd" branch --show-current 2>/dev/null || true)
 
-# Host badge, black on the host colour --- mirrors the case statement in zshrc.
+# Host badge, black on the host colour from lib/host-colour.sh (the table the
+# zsh prompt uses): palette indices 0-7 are SGR 40-47, 8-15 are 100-107.
+# shellcheck source-path=SCRIPTDIR/..
+# shellcheck source=lib/host-colour.sh
+source "${DOTFILES_DIR:-$HOME/.dotfiles}/lib/host-colour.sh"
 host=$(hostname -s)
-case "$host" in
-daysy) host_color=$'\e[1;30;43m' ;;       # yellow
-weddle) host_color=$'\e[1;30;42m' ;;      # green
-cybersonic) host_color=$'\e[1;30;45m' ;;  # magenta
-jetson-orin) host_color=$'\e[1;30;46m' ;; # cyan
-strproxy) host_color=$'\e[1;30;101m' ;;   # bright red
-*) host_color=$'\e[1;30;101m' ;;          # bright red
-esac
+host_colour "$host"
+if ((HOST_COLOUR < 8)); then
+    bg=$((40 + HOST_COLOUR))
+else
+    bg=$((92 + HOST_COLOUR))
+fi
+host_color=$'\e[1;30;'"${bg}m"
 
 reset=$'\e[0m'
 dir_color=$'\e[1;34m' # blue

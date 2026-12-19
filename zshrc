@@ -96,14 +96,9 @@ unset _zcompdump_stale
 eval "$(mise activate zsh)"
 eval "$(zoxide init zsh)"
 
-case "$(hostname -s)" in
-daysy) _prompt_host_color=yellow ;;
-weddle) _prompt_host_color=green ;;
-cybersonic) _prompt_host_color=magenta ;;
-jetson-orin) _prompt_host_color=cyan ;;
-strproxy) _prompt_host_color=9 ;;
-*) _prompt_host_color=9 ;;
-esac
+source ~/.dotfiles/lib/host-colour.sh
+host_colour "$(hostname -s)"
+_prompt_host_color=$HOST_COLOUR
 
 # The host shows as a badge (black on the host colour) and tints the rule
 # above each prompt, so the machine is obvious at a glance. bin/claude-statusline
