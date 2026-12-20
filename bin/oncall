@@ -1,295 +1,313 @@
-#!/usr/bin/env bash
-# oncall: file, add to and clear the anu vault's tasks for something that needs
-# Ben: a failed job or a sweep's finding. Every job that reaches Ben through
-# the vault goes through here (unit-oncall, launchd-run, wiz-due, pkb-health,
-# ci-sweep, the comp4020 sweeps), so they share one dedup and one pager, and
-# none keeps a debounce of its own: a caller reports what it sees every time
-# it sees it, and says when it has cleared.
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
 #
-#   oncall file [-t tag]... [-p page] [-q|-a] [-c N] [-n] <key> <title>   # body on stdin
-#   oncall clear [-n] <key>
-#   oncall keep [-n] <prefix> [key...]
-#
-# KEY is the task's `unit` field: a systemd unit, a launchd job, a workflow, a
-# sweep. `file` writes at most one task per key: it adds the body to the key's
-# open task (`wiz add -once`) rather than filing another. It prints the task's
-# path when it writes.
-#
-# REPEATS: a key this host reported within the last REARM_HOURS writes nothing
-# more, so a job failing every 15 minutes writes once a day, each time adding
-# to the one task and paging again. -a writes and pages every call, for a
-# sweep whose every call is a new finding.
-#
-# -c N waits for the Nth call in a row, with no `clear` between, before the
-# first write: for a job whose one-off failures recover by themselves.
-#
-# PAGE: every write pages (notify-pushover, under `mise exec` for the
-# credentials in the untracked mise env), with -p's text or the body's last
-# three lines; -q never pages. Pages are capped across keys, PUSH_CAP per
-# PUSH_WINDOW_MIN, then one page saying so and silence for the window, since
-# whole families of units fail together; the cap needs flock, so on macOS every
-# page goes. A page Pushover didn't take (the network is often what failed) is
-# sent again at the key's next call, and each call after, until one goes. When
-# the task can't be filed (the vault is locked or broken, or this host doesn't
-# have it, as watson doesn't), the page is the only word of the failure, so it
-# goes whatever -q says, once per REARM_HOURS; oncall exits 1, and the next
-# call tries to file again.
-#
-# TAGS: always bot, plus each -t.
-#
-# SYNC: each write is shared with `wiz sync`, best effort, unless -n leaves it
-# for the vault's scheduled sync (launchd jobs, which may have no ssh agent).
-#
-# `clear` forgets the key and deletes every open task with it (wiz remove
-# refuses, deleting none, while anything links to one), so a task Ben wrote
-# himself is never touched. `keep` clears every key that starts with the
-# prefix and isn't named: a caller that reports a set of problems files each,
-# then keeps them, and whatever it no longer sees is cleared. The vault says
-# which tasks are open, from whichever host filed them, so a prefix that
-# several hosts report under needs the host in it.
-#
-# STATE: $XDG_STATE_HOME/oncall/<key>.filed (when this host last wrote for the
-# key, and whether its page went) and <key>.count (-c's calls so far), each
-# with the key on its second line. Losing it costs one early repeat.
-#
-# Bash 3.2 and BSD date: launchd-run calls this on macOS.
+# [tool.uv]
+# exclude-newer = "7 days"
+# ///
+"""oncall: file, add to and clear the anu vault's tasks for something that needs
+Ben: a failed job or a sweep's finding. Every job that reaches Ben through
+the vault goes through here (unit-oncall, launchd-run, wiz-due, pkb-health,
+ci-sweep, the comp4020 sweeps), so they share one dedup and one pager, and
+none keeps a debounce of its own: a caller reports what it sees every time
+it sees it, and says when it has cleared.
 
-set -uo pipefail
+  oncall file [-t tag]... [-p page] [-q|-a] [-c N] [-n] <key> <title>   # body on stdin
+  oncall clear [-n] <key>
+  oncall keep [-n] <prefix> [key...]
 
-export PATH="$HOME/.dotfiles/bin:$HOME/.local/bin:$PATH"
+KEY is the task's `unit` field: a systemd unit, a launchd job, a workflow, a
+sweep. `file` writes at most one task per key: it adds the body to the key's
+open task (`wiz add -once`) rather than filing another. It prints the task's
+path when it writes.
 
-STATE="${XDG_STATE_HOME:-$HOME/.local/state}/oncall"
-LOG="$STATE/oncall.log"
-REARM_HOURS="${REARM_HOURS:-24}"
-PUSH_CAP="${PUSH_CAP:-3}"
-PUSH_WINDOW_MIN="${PUSH_WINDOW_MIN:-15}"
+REPEATS: a key this host reported within the last REARM_HOURS writes nothing
+more, so a job failing every 15 minutes writes once a day, each time adding
+to the one task and paging again. -a writes and pages every call, for a
+sweep whose every call is a new finding.
 
-mkdir -p "$STATE"
+-c N waits for the Nth call in a row, with no `clear` between, before the
+first write: for a job whose one-off failures recover by themselves.
 
-say() { printf '[%s] %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$*" >>"$LOG"; }
+PAGE: every write pages (notify-pushover, under `mise exec` for the
+credentials in the untracked mise env), with -p's text or the body's last
+three lines; -q never pages. Pages are capped across keys, PUSH_CAP per
+PUSH_WINDOW_MIN, then one page saying so and silence for the window, since
+whole families of units fail together. A page Pushover didn't take (the network is often what failed) is
+sent again at the key's next call, and each call after, until one goes. When
+the task can't be filed (the vault is locked or broken, or this host doesn't
+have it, as watson doesn't), the page is the only word of the failure, so it
+goes whatever -q says, once per REARM_HOURS; oncall exits 1, and the next
+call tries to file again.
 
-usage() {
-    echo "usage: oncall file [-t tag]... [-p page] [-q|-a] [-c N] [-n] <key> <title> < body" >&2
-    echo "       oncall clear [-n] <key>" >&2
-    echo "       oncall keep [-n] <prefix> [key...]" >&2
-    exit 2
-}
+TAGS: always bot, plus each -t.
 
-# Whether this host has the vault at all. One without it (watson) has no
-# tasks to clear, and files by paging.
-has_vault() { wiz path anu >/dev/null 2>&1; }
+SYNC: each write is shared with `wiz sync`, best effort, unless -n leaves it
+for the vault's scheduled sync (launchd jobs, which may have no ssh agent).
 
-# The open tasks with the key, one path per line.
-open_tasks() {
-    wiz query anu -json "type == \"task\" && unit == \"$1\" && status == \"open\"" 2>>"$LOG" |
-        jq -r '.[].path' 2>>"$LOG"
-}
+`clear` forgets the key and deletes every open task with it (wiz remove
+refuses, deleting none, while anything links to one), so a task Ben wrote
+himself is never touched. `keep` clears every key that starts with the
+prefix and isn't named: a caller that reports a set of problems files each,
+then keeps them, and whatever it no longer sees is cleared. The vault says
+which tasks are open, from whichever host filed them, so a prefix that
+several hosts report under needs the host in it.
 
-# The keys of the open tasks whose key starts with the prefix, one per line.
-open_keys() {
-    wiz query anu -json "type == \"task\" && unit.startsWith(\"$1\") && status == \"open\"" 2>>"$LOG" |
-        jq -r '.[].fields.unit' 2>>"$LOG"
-}
+STATE: $XDG_STATE_HOME/oncall/<key>.filed (when this host last wrote for the
+key, and whether its page went) and <key>.count (-c's calls so far), each
+with the key on its second line. Losing it costs one early repeat.
 
-share() { # <message> <path>...
-    local message="$1"
-    shift
-    if wiz sync anu -m "$message" "${@/#/anu:}" >/dev/null 2>>"$LOG"; then
-        say "shared: $message"
-    else
-        say "sync failed --- '$message' is local until the next sync"
-    fi
-}
+Standard library only: this is what reports a broken network or toolchain, so
+it must start without either.
+"""
 
-# This page's number in the current window, starting a new window when the
-# last is over. Run under the lock, so two pagers can't take the same number.
-push_seq() {
-    local now start=0 count=0 window="$STATE/push-window"
-    now="$(date +%s)"
-    if [[ -f "$window" ]]; then
-        read -r start count <"$window" || true
-        [[ "$start" =~ ^[0-9]+$ ]] || start=0
-        [[ "$count" =~ ^[0-9]+$ ]] || count=0
-    fi
-    if ((now - start >= PUSH_WINDOW_MIN * 60)); then
-        start="$now"
-        count=0
-    fi
-    count=$((count + 1))
-    printf '%s %s\n' "$start" "$count" >"$window"
-    printf '%s' "$count"
-}
+from __future__ import annotations
 
-# Fails only when Pushover didn't take the page; one the cap holds back was
-# covered by the burst page.
-page() { # <title> <text>
-    local n=1
-    if command -v flock >/dev/null; then
-        exec 9>"$STATE/push-window.lock"
-        flock 9
-        n="$(push_seq)"
-        flock -u 9
-    fi
-    local title="$1" text="$2"
-    if ((n == PUSH_CAP + 1)); then
-        title="oncall: burst on $(hostname -s)"
-        text="More than $PUSH_CAP pages within ${PUSH_WINDOW_MIN}m; the rest of the window's are suppressed. Tasks are still being filed in the anu vault, tagged bot."
-    elif ((n > PUSH_CAP + 1)); then
-        say "page '$1' suppressed (page $n this ${PUSH_WINDOW_MIN}m window)"
+import argparse
+import fcntl
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HOME = Path.home()
+os.environ["PATH"] = f"{HOME}/.dotfiles/bin:{HOME}/.local/bin:{os.environ['PATH']}"
+
+STATE = Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local" / "state") / "oncall"
+LOG = STATE / "oncall.log"
+REARM = int(os.environ.get("REARM_HOURS", "24")) * 3600
+PUSH_CAP = int(os.environ.get("PUSH_CAP", "3"))
+PUSH_WINDOW_MIN = int(os.environ.get("PUSH_WINDOW_MIN", "15"))
+HOST = socket.gethostname().split(".")[0]
+
+USAGE = """\
+usage: oncall file [-t tag]... [-p page] [-q|-a] [-c N] [-n] <key> <title> < body
+       oncall clear [-n] <key>
+       oncall keep [-n] <prefix> [key...]
+"""
+
+
+def say(message: str) -> None:
+    with LOG.open("a") as log:
+        log.write(f"[{time.strftime('%Y-%m-%dT%H:%M:%S%z')}] {message}\n")
+
+
+def run(*command: str, stdin: str = "", log_errors: bool = True) -> tuple[bool, str]:
+    """Whether the command succeeded, and its stdout; its stderr goes to the
+    log. A command that isn't installed has failed."""
+    with LOG.open("a") if log_errors else Path(os.devnull).open("w") as errors:
+        try:
+            done = subprocess.run(
+                command,
+                input=stdin,
+                stdout=subprocess.PIPE,
+                stderr=errors,
+                text=True,
+                check=False,
+            )
+        except FileNotFoundError as error:
+            errors.write(f"{error}\n")
+            return False, ""
+    return done.returncode == 0, done.stdout
+
+
+def has_vault() -> bool:
+    """Whether this host has the vault at all. One without it (watson) has no
+    tasks to clear, and files by paging."""
+    return run("wiz", "path", "anu", log_errors=False)[0]
+
+
+def open_tasks(condition: str) -> list[dict]:
+    """The open tasks whose key (`unit`) meets the condition."""
+    query = f'type == "task" && {condition} && status == "open"'
+    ok, out = run("wiz", "query", "anu", "-json", query)
+    return json.loads(out) if ok and out.strip() else []
+
+
+def task_paths(key: str) -> list[str]:
+    return [task["path"] for task in open_tasks(f'unit == "{key}"')]
+
+
+def share(message: str, paths: list[str]) -> None:
+    targets = [f"anu:{path}" for path in paths]
+    if run("wiz", "sync", "anu", "-m", message, *targets)[0]:
+        say(f"shared: {message}")
+    else:
+        say(f"sync failed --- '{message}' is local until the next sync")
+
+
+def first_line(path: Path) -> list[str]:
+    try:
+        return path.read_text().split("\n", 1)[0].split()
+    except FileNotFoundError:
+        return []
+
+
+def number(words: list[str], index: int = 0) -> int:
+    return int(words[index]) if len(words) > index and words[index].isdigit() else 0
+
+
+def state_file(key: str, suffix: str) -> Path:
+    return STATE / f"{key.replace('/', '_')}.{suffix}"
+
+
+def page_number() -> int:
+    """This page's number in the current window, starting a new window when
+    the last is over. Locked, so two pagers can't take the same number."""
+    window = STATE / "push-window"
+    with (STATE / "push-window.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        words = first_line(window)
+        start, count, now = number(words), number(words, 1), int(time.time())
+        if now - start >= PUSH_WINDOW_MIN * 60:
+            start, count = now, 0
+        window.write_text(f"{start} {count + 1}\n")
+        return count + 1
+
+
+def page(title: str, text: str) -> bool:
+    """False only when Pushover didn't take the page; one the cap holds back
+    was covered by the burst page."""
+    n = page_number()
+    if n > PUSH_CAP + 1:
+        say(f"page '{title}' suppressed (page {n} this {PUSH_WINDOW_MIN}m window)")
+        return True
+    if n == PUSH_CAP + 1:
+        title = f"oncall: burst on {HOST}"
+        text = (
+            f"More than {PUSH_CAP} pages within {PUSH_WINDOW_MIN}m; the rest of "
+            "the window's are suppressed. Tasks are still being filed in the anu "
+            "vault, tagged bot."
+        )
+    sent, _ = run("mise", "exec", "--", "notify-pushover", "--title", title, stdin=text)
+    if sent:
+        say(f"paged '{title}'")
+    else:
+        say(f"pushover failed for '{title}' --- the next call for the key pages again")
+    return sent
+
+
+def clear(key: str, *, sync: bool) -> None:
+    state_file(key, "count").unlink(missing_ok=True)
+    state_file(key, "filed").unlink(missing_ok=True)
+    if not has_vault():
+        return
+    tasks = task_paths(key)
+    if not tasks:
+        return
+    listed = " ".join(tasks)
+    if not run("wiz", "remove", *(f"anu:{task}" for task in tasks))[0]:
+        say(f"{key}: recovered, but FAILED to delete {listed}")
+        return
+    say(f"{key}: recovered; deleted {listed}")
+    if sync:
+        share(f"oncall: {key} recovered", tasks)
+
+
+def keep(prefix: str, kept: list[str], *, sync: bool) -> None:
+    """Clear every key under the prefix that isn't kept: those with a task
+    open, and those still counting towards -c."""
+    counting = (path.read_text().splitlines()[1:2] for path in STATE.glob("*.count"))
+    known = {key for lines in counting for key in lines}
+    if has_vault():
+        tasks = open_tasks(f'unit.startsWith("{prefix}")')
+        known |= {task["fields"]["unit"] for task in tasks}
+    for key in sorted(known - set(kept)):
+        if key.startswith(prefix):
+            clear(key, sync=sync)
+
+
+def file(args: argparse.Namespace, key: str, title: str, body: str) -> int:
+    now = int(time.time())
+    if args.after > 1:
+        counter = state_file(key, "count")
+        count = number(first_line(counter)) + 1
+        counter.write_text(f"{count}\n{key}\n")
+        if count < args.after:
+            say(f"{key}: {count} of {args.after} in a row; nothing written yet")
+            return 0
+
+    # What this host last did for the key: wrote its task and paged (filed),
+    # wrote it with the page still to go (unpaged), or paged because it
+    # couldn't write (unfiled).
+    stamp = state_file(key, "filed")
+    words = first_line(stamp)
+    last, state = number(words), words[1] if len(words) > 1 else ""
+    fresh = now - last < REARM
+    quiet_day = fresh and not args.always
+    if quiet_day and state == "filed":
+        say(f"{key}: again within {REARM // 3600}h; nothing written")
         return 0
-    fi
-    if printf '%s' "$text" | mise exec -- notify-pushover --title "$title" >/dev/null 2>>"$LOG"; then
-        say "paged '$title'"
-    else
-        say "pushover failed for '$title' --- the next call for the key pages again"
+    page_text = args.page or "\n".join(body.splitlines()[-3:])
+    if quiet_day and state == "unpaged":
+        if page(f"oncall: {key}", page_text):
+            stamp.write_text(f"{last} filed\n{key}\n")
+        return 0
+
+    was_open = bool(task_paths(key))
+    once = f'unit == "{key}" && status == "open"'
+    fields = ("status=open", f"tags=[{','.join(['bot', *args.tags])}]", f"unit={key}")
+    sets = [word for field in fields for word in ("-set", field)]
+    ok, out = run(
+        *("wiz", "add", "anu", "task", "-json", "-once", once, "-title", title),
+        *sets,
+        stdin=f"{body}\n",
+    )
+    task = (json.loads(out).get("paths") or [None])[0] if ok and out.strip() else None
+    if not task:
+        say(f"{key}: FAILED to file a task --- the caller's log is the only record")
+        # Stamped only once the page has gone: it is the only word of this.
+        tail = "\n".join(body.splitlines()[-3:])
+        text = f"{title}\nNo task could be filed from {HOST}; see {LOG} there.\n{tail}"
+        if not fresh and page(f"oncall: {key} (no task filed)", text):
+            stamp.write_text(f"{now} unfiled\n{key}\n")
         return 1
-    fi
-}
+    say(f"{key}: {'added to' if was_open else 'filed'} {task}")
+    print(task)
 
-[[ $# -ge 1 ]] || usage
-action="$1"
-shift
-tags="bot"
-page_text=""
-quiet=""
-always=""
-after=1
-local_only=""
-while getopts "t:p:qac:n" opt; do
-    case "$opt" in
-    t) tags="$tags,$OPTARG" ;;
-    p) page_text="$OPTARG" ;;
-    q) quiet=1 ;;
-    a) always=1 ;;
-    c) after="$OPTARG" ;;
-    n) local_only=1 ;;
-    *) usage ;;
-    esac
-done
-shift $((OPTIND - 1))
-[[ "$after" =~ ^[1-9][0-9]*$ ]] || usage
+    # Page before sharing, which reaches the network and can be slow. A write
+    # that follows a fresh unfiled page was paged then.
+    if not fresh or args.always:
+        paged = args.quiet or page(f"oncall: {key}", page_text)
+        stamp.write_text(f"{now} {'filed' if paged else 'unpaged'}\n{key}\n")
+    else:
+        stamp.write_text(f"{last} filed\n{key}\n")
 
-key="${1:-}"
-[[ -n "$key" && "$key" != *[\\\"]* && "$key" != *$'\n'* ]] || usage
+    if not args.local:
+        share(f"oncall: {title}", [task])
+    return 0
 
-# The state files of a key.
-stamp_of() { printf '%s/%s.filed' "$STATE" "$(printf '%s' "$1" | tr '/' '_')"; }
-count_of() { printf '%s/%s.count' "$STATE" "$(printf '%s' "$1" | tr '/' '_')"; }
 
-clear() { # <key>
-    local key="$1" tasks=() task
-    rm -f "$(count_of "$key")" "$(stamp_of "$key")"
-    has_vault || return 0
-    while IFS= read -r task; do
-        [[ -n "$task" ]] && tasks+=("$task")
-    done < <(open_tasks "$key")
-    ((${#tasks[@]})) || return 0
-    if ! wiz remove "${tasks[@]/#/anu:}" >/dev/null 2>>"$LOG"; then
-        say "$key: recovered, but FAILED to delete ${tasks[*]}"
-        return 0
-    fi
-    say "$key: recovered; deleted ${tasks[*]}"
-    [[ -n "$local_only" ]] || share "oncall: $key recovered" "${tasks[@]}"
-}
+def main() -> int:
+    parser = argparse.ArgumentParser(usage=USAGE, add_help=False)
+    parser.add_argument("action", choices=["file", "clear", "keep"])
+    parser.add_argument("-t", dest="tags", action="append", default=[])
+    parser.add_argument("-p", dest="page", default="")
+    parser.add_argument("-q", dest="quiet", action="store_true")
+    parser.add_argument("-a", dest="always", action="store_true")
+    parser.add_argument("-c", dest="after", type=int, default=1)
+    parser.add_argument("-n", dest="local", action="store_true")
+    parser.add_argument("key")
+    parser.add_argument("rest", nargs="*")
+    args = parser.parse_args()
+    key, rest = args.key, args.rest
+    arity = {"file": len(rest) == 1, "clear": not rest, "keep": True}
+    if args.after < 1 or not key or set(key) & set('\\"\n') or not arity[args.action]:
+        parser.error("bad arguments")
 
-case "$action" in
-clear)
-    [[ $# -eq 1 ]] || usage
-    clear "$key"
-    exit 0
-    ;;
-keep)
-    prefix="$key"
-    shift
-    # Keys with a task open, and those still counting towards -c.
-    {
-        ! has_vault || open_keys "$prefix"
-        for file in "$STATE"/*.count; do
-            [[ -f "$file" ]] && sed -n 2p "$file"
-        done
-    } | sort -u | while IFS= read -r known; do
-        [[ -n "$known" && "$known" == "$prefix"* ]] || continue
-        for kept in "$@"; do
-            [[ "$kept" == "$known" ]] && continue 2
-        done
-        clear "$known"
-    done
-    exit 0
-    ;;
-file) [[ $# -eq 2 ]] || usage ;;
-*) usage ;;
-esac
+    STATE.mkdir(parents=True, exist_ok=True)
+    if args.action == "clear":
+        clear(key, sync=not args.local)
+    elif args.action == "keep":
+        keep(key, rest, sync=not args.local)
+    else:
+        return file(args, key, rest[0], sys.stdin.read().rstrip("\n"))
+    return 0
 
-title="$2"
-body="$(cat)"
-stamp="$(stamp_of "$key")"
-now="$(date +%s)"
 
-if ((after > 1)); then
-    count_file="$(count_of "$key")"
-    count="$(sed -n 1p "$count_file" 2>/dev/null)"
-    [[ "$count" =~ ^[0-9]+$ ]] || count=0
-    count=$((count + 1))
-    printf '%s\n%s\n' "$count" "$key" >"$count_file"
-    if ((count < after)); then
-        say "$key: $count of $after in a row; nothing written yet"
-        exit 0
-    fi
-fi
-
-# What this host last did for the key: wrote its task and paged (filed), wrote
-# it with the page still to go (unpaged), or paged because it couldn't write
-# (unfiled).
-last=0
-state=""
-[[ -f "$stamp" ]] && read -r last state <"$stamp"
-[[ "$last" =~ ^[0-9]+$ ]] || last=0
-fresh=""
-((now - last < REARM_HOURS * 3600)) && fresh=1
-if [[ -n "$fresh" && "$state" == filed && -z "$always" ]]; then
-    say "$key: again within ${REARM_HOURS}h; nothing written"
-    exit 0
-fi
-page_text="${page_text:-$(printf '%s\n' "$body" | tail -3)}"
-if [[ -n "$fresh" && "$state" == unpaged && -z "$always" ]]; then
-    if page "oncall: $key" "$page_text"; then
-        printf '%s filed\n%s\n' "$last" "$key" >"$stamp"
-    fi
-    exit 0
-fi
-
-was_open="$(open_tasks "$key" | head -1)"
-if ! task="$(printf '%s\n' "$body" | wiz add anu task -json \
-    -once "unit == \"$key\" && status == \"open\"" \
-    -title "$title" -set status=open -set "tags=[$tags]" -set "unit=$key" 2>>"$LOG" |
-    jq -r '.paths[0]')" || [[ -z "$task" || "$task" == null ]]; then
-    say "$key: FAILED to file a task --- the caller's log is the only record"
-    # Stamped only once the page has gone: it is the only word of this.
-    if [[ -z "$fresh" ]] && page "oncall: $key (no task filed)" "$title
-No task could be filed from $(hostname -s); see $LOG there.
-$(printf '%s\n' "$body" | tail -3)"; then
-        printf '%s unfiled\n%s\n' "$now" "$key" >"$stamp"
-    fi
-    exit 1
-fi
-if [[ -n "$was_open" ]]; then
-    say "$key: added to $task"
-else
-    say "$key: filed $task"
-fi
-printf '%s\n' "$task"
-
-# Page before sharing, which reaches the network and can be slow. A write
-# that follows a fresh unfiled page was paged then.
-if [[ -z "$fresh" || -n "$always" ]]; then
-    paged=filed
-    if [[ -z "$quiet" ]] && ! page "oncall: $key" "$page_text"; then
-        paged=unpaged
-    fi
-    printf '%s %s\n%s\n' "$now" "$paged" "$key" >"$stamp"
-else
-    printf '%s filed\n%s\n' "$last" "$key" >"$stamp"
-fi
-
-[[ -n "$local_only" ]] || share "oncall: $title" "$task"
-exit 0
+if __name__ == "__main__":
+    sys.exit(main())

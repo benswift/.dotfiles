@@ -29,6 +29,7 @@ extend-include = [
   "bin/dotfiles",
   "bin/hud",
   "bin/ingest-claude-logs",
+  "bin/oncall",
   "bin/pangram",
   "bin/pkb-health",
   "bin/policy-library-sync",

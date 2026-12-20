@@ -26,6 +26,8 @@ import pytest
 ROOT = Path(__file__).parent.parent
 FIXTURE = ROOT / "tests" / "fixtures" / "anu"
 WIZ = os.environ.get("WIZ") or shutil.which("wiz")
+# uv itself, since mise's shim for it resolves nothing in a test's HOME.
+UV = os.environ.get("UV") or shutil.which("uv")
 UNIT = "backup.service"
 
 pytestmark = pytest.mark.skipif(
@@ -55,6 +57,10 @@ def anu(tmp_path: Path) -> tuple[Path, dict[str, str]]:
         "GIT_CONFIG_NOSYSTEM": "1",
         "WIZ_REGISTRY": str(tmp_path / "vaults.toml"),
         "XDG_STATE_HOME": str(tmp_path / "state"),
+        # oncall is a uv script: in the test's HOME it uses the real cache
+        # and Pythons, so it starts without a download.
+        "UV_CACHE_DIR": run(dict(os.environ), str(UV), "cache", "dir"),
+        "UV_PYTHON_INSTALL_DIR": run(dict(os.environ), str(UV), "python", "dir"),
     }
     vault, remote = tmp_path / "anu", tmp_path / "anu.git"
     shutil.copytree(FIXTURE, vault)
@@ -70,13 +76,14 @@ def anu(tmp_path: Path) -> tuple[Path, dict[str, str]]:
 
 @pytest.fixture
 def home(tmp_path: Path) -> Path:
-    """A HOME whose ~/.dotfiles is this repo and whose ~/.local/bin holds wiz
-    and a mise that records each page instead of sending it: oncall, and
-    launchd-run, put both ahead of the PATH they are given."""
+    """A HOME whose ~/.dotfiles is this repo and whose ~/.local/bin holds wiz,
+    uv and a mise that records each page instead of sending it: oncall, and
+    launchd-run, put all three ahead of the PATH they are given."""
     home = tmp_path / "home"
     bin_dir = home / ".local" / "bin"
     bin_dir.mkdir(parents=True)
     (bin_dir / "wiz").symlink_to(str(WIZ))
+    (bin_dir / "uv").symlink_to(str(UV))
     (home / ".dotfiles").symlink_to(ROOT)
     mise = bin_dir / "mise"
     mise.write_text(

@@ -17,6 +17,8 @@ import pytest
 KEPT = {"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM"}
 KEPT |= {"TMPDIR", "TZ", "CI", "GITHUB_ACTIONS"}
 KEPT |= {"WIZ"}
+# The path uv gives for itself, for a test whose HOME must hold uv.
+KEPT |= {"UV"}
 KEPT_PREFIXES = ("LC_", "XDG_", "UV_", "PYTEST_")
 
 
