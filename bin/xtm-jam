@@ -5,6 +5,7 @@
 #   xtm-jam [-t THEME] [-m MODEL] [-r] [FILE] [-- ARGS]   open it, on FILE (scratch.xtm)
 #   xtm-jam stop                               stop it all: the recording, the sound, the tabs
 #   xtm-jam record [OUT.mov]                   record the screen and the sound (macOS)
+#   xtm-jam lines                              print how many lines of the set the editor shows
 #   xtm-jam themes                             list the themes
 #
 # +----------------+-----------+
@@ -154,7 +155,7 @@ pane() {
         # --add-dir is what brings in the skill, which is the checkout's
         export EXTEMPORE_CLIENT=claude
         exec claude ${CLAUDE_ARGS[@]+"${CLAUDE_ARGS[@]}"} ${1:+--model "$1"} --add-dir "$EXTEMPORE_DIR" -- \
-            "/extempore-jam The set is $(basename "$file"), in this directory. Get ready as the skill says. Reply with one short line to say you're ready, then wait for me."
+            "/extempore-jam The set is $(basename "$file"), in this directory. \`xtm-jam lines\` prints how many lines of it the editor shows. Get ready as the skill says. Reply with one short line to say you're ready, then wait for me."
         ;;
     extempore) exec extempore --telemetry ${EXTEMPORE_ARGS[@]+"${EXTEMPORE_ARGS[@]}"} "$@" ;;
     *) die "no pane called $what" ;;
@@ -185,6 +186,19 @@ jam_panes() {
             | select(.label | startswith("jam:"))
             | [(.label | ltrimstr("jam:")), $session, $window, .block_id] | @tsv'
     done
+}
+
+# How many lines of the set the editor shows: its pane's rows, less mitos's
+# status line and command line.
+lines() {
+    local name session window block
+    find_rex
+    while IFS=$'\t' read -r name session window block; do
+        [[ $name == editor ]] || continue
+        "$rex" block call -s "$session" -b "$block" size </dev/null | jq -er '.rows - 2'
+        return
+    done < <(jam_panes)
+    die "no jam is open"
 }
 
 # End the recording in a pane, and say where it was saved.
@@ -334,6 +348,10 @@ record)
     ;;
 stop)
     stop
+    exit
+    ;;
+lines)
+    lines
     exit
     ;;
 themes)
