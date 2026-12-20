@@ -1,0 +1,14 @@
+# Shell formatting, for shfmt: bin/fmt-buffer (the editor and the Claude hook)
+# and CI's `shfmt -d .` run it with no flags, so this file is the one place
+# the style is set. A formatting flag on the command line makes shfmt ignore
+# this file altogether.
+#
+# Linked to ~/.editorconfig, so it covers the shell scripts of every project
+# under the home directory; a project with its own .editorconfig marked
+# `root = true` overrides it. [[shell]] is shfmt's own section: every file it
+# takes for shell, by extension or shebang.
+root = true
+
+[[shell]]
+indent_style = space
+indent_size = 4

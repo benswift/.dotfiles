@@ -117,6 +117,19 @@ def test_hook_writes_what_the_editor_would(
     assert path.read_text() == editor
 
 
+@pytest.mark.parametrize("name", ["run.sh", "script"])
+def test_shell_style_is_the_repos_editorconfig(tmp_path: Path, name: str) -> None:
+    """The .editorconfig the manifest links into the home directory is what
+    indents a shell script, with or without an extension."""
+    need("shfmt")
+    sample = "#!/usr/bin/env bash\nif true; then\n  echo hi\nfi\n"
+    shutil.copy(ROOT / ".editorconfig", tmp_path)
+    styled = fmt_buffer(tmp_path / name, text=sample)
+    assert styled.stdout == sample.replace("  echo", "    echo")
+    manifest = tomllib.loads((ROOT / "manifest.toml").read_text())
+    assert manifest["links"]["~/.editorconfig"] == ".editorconfig"
+
+
 def test_unknown_file_passes_through(tmp_path: Path) -> None:
     path = tmp_path / "notes.txt"
     path.write_text("some  text\n")

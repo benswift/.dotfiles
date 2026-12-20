@@ -135,8 +135,9 @@ rust)
     ;;
 extempore) cmd=(extempore fmt) ;;
 # --filename tells shfmt which file stdin stands for, so it picks the dialect
-# (bash, sh, zsh) from the extension or shebang.
-bash) cmd=(shfmt -i 4 --filename "$f") ;;
+# (bash, sh, zsh) from the extension or shebang, and the style from the
+# .editorconfig above the file (this repo's is linked to ~/.editorconfig).
+bash) cmd=(shfmt --filename "$f") ;;
 "") ;;
 *)
     echo "fmt-buffer: no formatter for language '$lang'" >&2

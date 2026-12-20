@@ -34,14 +34,15 @@ jobs:
       - uses: jdx/mise-action@v5.6.2
       - name: Lint and check formatting of Python and shell scripts
         # shellcheck: every tracked file with a sh or bash shebang. shfmt finds
-        # its own files, by extension or shebang, zsh included.
+        # its own files, by extension or shebang, zsh included, and its
+        # style in .editorconfig.
         run: |
           ruff check .
           ruff format --check .
           git ls-files -z |
             xargs -0 awk 'FNR == 1 && /^#!.*(\/(ba)?sh|env (ba)?sh)( |$)/ { print FILENAME } { nextfile }' |
             xargs -d '\n' shellcheck -x
-          shfmt -i 4 -d .
+          shfmt -d .
       - name: Type-check the uv scripts
         # Each script is checked against its own environment.
         run: |

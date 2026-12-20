@@ -27,6 +27,7 @@
 [links]
 # home directory dotfiles
 "~/.Rprofile" = "Rprofile"
+"~/.editorconfig" = ".editorconfig"
 "~/.gitattributes" = "gitattributes"
 "~/.gitconfig" = "gitconfig"
 "~/.gitignore" = "gitignore"
