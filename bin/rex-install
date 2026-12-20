@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
-# rex-install --- install the Rex server/CLI binary into ~/.local/bin (Linux).
+# rex-install --- install the Rex server/CLI and its network helpers into
+# ~/.local/bin (Linux).
 #
 # Rex's own installer (pkgs.superlogical.com/rex/install.sh) either adds a
 # system package repository with services and an ssh_config include, or with
 # --tarball puts the binary in /usr/local/bin via sudo. This does what its
 # --tarball does, but per-user and with nothing outside ~/.local/bin, so the
-# trial reverts by deleting one file: it reads the channel's release from the
-# release API, checks the archive's sha256 and installs the `rex` inside it.
+# trial reverts by deleting `rex` and `rex-net-*`: it reads the channel's release
+# from the release API, checks the archive's sha256 and installs what's inside.
+# Rex looks for its helpers only in its own folder, and `--tailscale` in
+# rex.service needs rex-net-tailscale; without it the server still starts, but
+# with no tailnet node for Rex.app and Rex for iOS to connect to.
 # The server itself runs from systemd/user/rex.service. Macs get rex from
 # Rex.app instead.
 #
@@ -27,7 +31,8 @@ DOTFILES_DIR="${DOTFILES_DIR:-$HOME/.dotfiles}"
 source "$DOTFILES_DIR/lib/log.sh"
 
 RELEASES="https://blob.superlogical.com"
-REX="${REX_PREFIX:-$HOME/.local}/bin/rex"
+BIN="${REX_PREFIX:-$HOME/.local}/bin"
+REX="$BIN/rex"
 # stable has no release yet
 CHANNEL=preview
 MODE=install
@@ -83,13 +88,18 @@ artifact=$(jq -c --arg f "$file" '.artifacts[] | select(.filename == $f)' <<<"$r
 have_commit=""
 [[ -x "$REX" ]] && have_commit=$("$REX" version --json | jq -r .commit)
 
-if [[ "$have_commit" == "$want_commit" ]]; then
+have_helper=""
+[[ -x "$BIN/rex-net-tailscale" ]] && have_helper=1
+
+if [[ "$have_commit" == "$want_commit" && -n "$have_helper" ]]; then
     info "rex $version ($CHANNEL) is installed"
     exit 0
 fi
 if [[ "$MODE" == check ]]; then
     if [[ -z "$have_commit" ]]; then
         warn "rex is not installed (run rex-install)"
+    elif [[ "$have_commit" == "$want_commit" ]]; then
+        warn "rex has no rex-net-tailscale beside it (run rex-install)"
     else
         warn "rex is behind $CHANNEL's $version (run rex-install)"
     fi
@@ -104,10 +114,16 @@ printf '%s  %s\n' "$(jq -r .sha256 <<<"$artifact")" "$dir/$file" | sha256sum -c 
     error "$file does not match its published sha256"
     exit 1
 }
-tar -xzf "$dir/$file" -C "$dir" rex
-install -D -m 0755 "$dir/rex" "$REX"
+tar -xzf "$dir/$file" -C "$dir"
+[[ -f "$dir/rex-net-tailscale" ]] || {
+    error "$file has no rex-net-tailscale"
+    exit 1
+}
+# helpers first, so a new rex never starts beside old ones
+install -D -m 0755 -t "$BIN" "$dir"/rex-net-*
+install -m 0755 "$dir/rex" "$REX"
 info "Installed rex $version into $REX"
-if [[ -n "$have_commit" ]]; then
+if [[ -n "$have_commit" && "$have_commit" != "$want_commit" ]]; then
     warn "a running Rex server keeps the old version until restarted (systemctl --user restart rex)"
     info "Rex restores its tabs and resumes Claude Code in each; running turns, tasks and other programs end"
 fi
