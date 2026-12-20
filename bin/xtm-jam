@@ -6,6 +6,7 @@
 #   xtm-jam stop                               stop it all: the recording, the sound, the tabs
 #   xtm-jam record [OUT.mov]                   record the screen and the sound (macOS)
 #   xtm-jam lines                              print how many lines of the set the editor shows
+#   xtm-jam editing                            succeed if the editor's pane has the focus
 #   xtm-jam themes                             list the themes
 #
 # +----------------+-----------+
@@ -154,6 +155,9 @@ pane() {
     claude)
         # --add-dir is what brings in the skill, which is the checkout's
         export EXTEMPORE_CLIENT=claude
+        # the editor's cursor follows what Claude types, unless I'm in the editor
+        EXTEMPORE_SHOW_UNLESS="$(printf '%q editing' "$self")"
+        export EXTEMPORE_SHOW_UNLESS
         exec claude ${CLAUDE_ARGS[@]+"${CLAUDE_ARGS[@]}"} ${1:+--model "$1"} --add-dir "$EXTEMPORE_DIR" -- \
             "/extempore-jam The set is $(basename "$file"), in this directory. \`xtm-jam lines\` prints how many lines of it the editor shows. Get ready as the skill says. Reply with one short line to say you're ready, then wait for me."
         ;;
@@ -199,6 +203,16 @@ lines() {
         return
     done < <(jam_panes)
     die "no jam is open"
+}
+
+# Does the editor's pane have the focus, in the tab which is showing? Asked
+# from a pane of the jam's own session.
+editing() {
+    find_rex
+    "$rex" session inspect "${REX_BLOCK:?}" --json </dev/null | jq -e '
+        .active_window_id as $active | .windows[] | select(.window_id == $active)
+        | .focused_block_id as $focused
+        | any(.layers[].blocks[]; .block_id == $focused and .label == "jam:editor")' >/dev/null
 }
 
 # End the recording in a pane, and say where it was saved.
@@ -352,6 +366,10 @@ stop)
     ;;
 lines)
     lines
+    exit
+    ;;
+editing)
+    editing
     exit
     ;;
 themes)
