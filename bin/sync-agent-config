@@ -1,167 +1,209 @@
-#!/usr/bin/env bash
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
 #
-# Synchronise AI-agent configuration that cannot be represented as plain
-# dotfile symlinks, such as Claude plugin installation and the skill links
-# that Codex and agy read.
-#
-set -euo pipefail
+# [tool.uv]
+# exclude-newer = "7 days"
+# ///
+"""sync-agent-config: the AI-agent configuration that plain symlinks can't
+hold: Claude's marketplaces and plugins, and the skill links Codex and agy
+read.
 
-DOTFILES_DIR="${DOTFILES_DIR:-$HOME/.dotfiles}"
-UPDATE_CLAUDE=false
+    sync-agent-config [--update-claude]
 
-source "$DOTFILES_DIR/lib/log.sh"
+Every marketplace in claude/settings.json's `extraKnownMarketplaces` is added
+and every plugin its `enabledPlugins` turns on is installed; --update-claude
+also pulls the marketplaces and updates every installed plugin. Each skill of
+the `ben` marketplace is then linked into ~/.agents/skills, which Codex reads,
+and agy's global skills directory is pointed there too.
 
-usage() {
-    cat <<EOF
-Usage: sync-agent-config [--update-claude]
+A step that fails warns and the rest carry on: a host without GitHub access to
+the private `ben` repo still gets the public plugins.
 
-Options:
-  --update-claude   Pull Claude marketplaces and refresh installed plugins
-  -h, --help        Show this help message
-EOF
-}
+No dependencies: `dotfiles apply` runs this on a machine that is still being
+set up.
+"""
 
-while [[ $# -gt 0 ]]; do
-    case "$1" in
-    --update-claude)
-        UPDATE_CLAUDE=true
-        shift
-        ;;
-    -h | --help)
-        usage
-        exit 0
-        ;;
-    *)
-        echo "Unknown option: $1" >&2
-        usage >&2
-        exit 1
-        ;;
-    esac
-done
+from __future__ import annotations
 
-# Run `claude ARGS...`; on failure warn "couldn't WHAT: <last line of output>".
-claude_or_warn() {
-    local what="$1" out
-    shift
-    if ! out="$(claude "$@" 2>&1)"; then
-        warn "couldn't $what: $(tail -n 1 <<<"$out")"
-    fi
-}
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
-sync_claude_plugins() {
-    local settings="$DOTFILES_DIR/claude/settings.json"
+HOME = Path.home()
+DOTFILES = Path(os.environ.get("DOTFILES_DIR") or HOME / ".dotfiles")
+SETTINGS = DOTFILES / "claude" / "settings.json"
+BEN_SKILLS = HOME / ".claude" / "plugins" / "marketplaces" / "ben" / "skills"
+AGENT_SKILLS = HOME / ".agents" / "skills"
+AGY_SKILLS = HOME / ".gemini" / "config" / "skills"
 
-    if ! command -v claude &>/dev/null; then
-        warn "claude not installed --- skipping Claude plugin sync"
+COLOUR = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+
+
+def log(level: str, colour: str, text: str) -> None:
+    tag = f"\033[{colour}m[{level}]\033[0m" if COLOUR else f"[{level}]"
+    print(f"{tag} {text}", flush=True)
+
+
+def info(text: str) -> None:
+    log("info", "0;32", text)
+
+
+def warn(text: str) -> None:
+    log("warn", "1;33", text)
+
+
+def claude(*args: str) -> str | None:
+    """Run `claude ARGS...`: None when it worked, else the last line it said."""
+    done = subprocess.run(
+        ["claude", *args],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        check=False,
+    )
+    if done.returncode == 0:
+        return None
+    return (done.stdout.strip().splitlines() or [f"exit {done.returncode}"])[-1]
+
+
+def claude_or_warn(what: str, *args: str) -> None:
+    if (failure := claude(*args)) is not None:
+        warn(f"couldn't {what}: {failure}")
+
+
+def marketplace_spec(source: dict[str, str]) -> str:
+    """What `marketplace add` takes: GitHub repos pin a ref with @ref, plain
+    git URLs with #ref (package marketplaces pin release tags)."""
+    ref = source.get("ref")
+    if "repo" in source:
+        return source["repo"] + (f"@{ref}" if ref else "")
+    return source["url"] + (f"#{ref}" if ref else "")
+
+
+def update_plugins() -> None:
+    """Update every installed plugin, enabled or not. A disabled one is still
+    installed, and pinning it to an old version just hides the skew until the
+    day it's enabled; updating it changes no session."""
+    listed = subprocess.run(
+        ["claude", "plugin", "list", "--json"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if listed.returncode != 0:
+        warn("couldn't list installed Claude plugins")
         return
-    fi
-    if ! command -v jq &>/dev/null; then
-        warn "jq not installed --- skipping Claude plugin sync"
-        return
-    fi
-    if [[ ! -f "$settings" ]]; then
-        warn "Claude settings missing at $settings"
-        return
-    fi
+    plugins = [(p["id"], p["scope"]) for p in json.loads(listed.stdout)]
 
-    info "Synchronising Claude plugins..."
-    # Build one `marketplace add` spec per entry: GitHub repos pin a ref with
-    # @ref, plain git URLs with #ref (package marketplaces pin release tags).
+    def update(plugin: tuple[str, str]) -> str | None:
+        return claude("plugin", "update", "--scope", plugin[1], plugin[0])
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for (name, _), failure in zip(plugins, pool.map(update, plugins), strict=True):
+            if failure is not None:
+                warn(f"couldn't update Claude plugin {name}: {failure}")
+
+
+def sync_claude_plugins(*, update: bool) -> None:
+    if not shutil.which("claude"):
+        warn("claude not installed --- skipping Claude plugin sync")
+        return
+    if not SETTINGS.is_file():
+        warn(f"Claude settings missing at {SETTINGS}")
+        return
+    settings = json.loads(SETTINGS.read_text())
+
+    info("Synchronising Claude plugins...")
     # Serial on purpose: each add writes settings.json back, and parallel adds
-    # race on that write (losing refs from other entries). A failure warns but
-    # doesn't stop the rest: a host without GitHub access to the private `ben`
-    # repo should still get the public plugins.
-    local spec plugin
-    while IFS= read -r spec; do
-        claude_or_warn "add Claude marketplace $spec" plugin marketplace add "$spec"
-    done < <(jq -r '.extraKnownMarketplaces // {} | to_entries[] | .value.source |
-        if .repo then .repo + (if .ref then "@" + .ref else "" end)
-        else .url + (if .ref then "#" + .ref else "" end) end' "$settings")
-    while IFS= read -r plugin; do
-        claude_or_warn "install Claude plugin $plugin" plugin install --scope user "$plugin"
-    done < <(jq -r '.enabledPlugins // {} | to_entries[] | select(.value) | .key' "$settings")
+    # race on that write (losing refs from other entries).
+    for marketplace in settings.get("extraKnownMarketplaces", {}).values():
+        spec = marketplace_spec(marketplace["source"])
+        claude_or_warn(
+            f"add Claude marketplace {spec}", "plugin", "marketplace", "add", spec
+        )
+    for plugin, enabled in settings.get("enabledPlugins", {}).items():
+        if enabled:
+            claude_or_warn(
+                f"install Claude plugin {plugin}",
+                *("plugin", "install", "--scope", "user", plugin),
+            )
+    if update:
+        claude_or_warn("update Claude marketplaces", "plugin", "marketplace", "update")
+        update_plugins()
 
-    if [[ "$UPDATE_CLAUDE" == "true" ]]; then
-        claude_or_warn "update Claude marketplaces" plugin marketplace update
-        # Every installed plugin, enabled or not. A disabled one is still
-        # installed, and pinning it to an old version just hides the skew
-        # until the day it's enabled; updating it changes no session. Each
-        # failed update prints "<id>: <last line of its output>".
-        local failures line
-        # shellcheck disable=SC2016  # $1, $2 and $out are sh -c's, not ours
-        failures="$(claude plugin list --json |
-            jq -r '.[] | "\(.id) \(.scope)"' |
-            xargs -P 8 -L 1 sh -c 'out=$(claude plugin update --scope "$2" "$1" 2>&1) || printf "%s: %s\n" "$1" "$(printf "%s\n" "$out" | tail -n 1)"' _)" ||
-            warn "couldn't list installed Claude plugins"
-        while IFS= read -r line; do
-            [[ -z "$line" ]] || warn "couldn't update Claude plugin $line"
-        done <<<"$failures"
-    fi
-}
 
-sync_codex_skills() {
-    local claude_skills="$HOME/.claude/plugins/marketplaces/ben/skills"
-    local agent_skills="$HOME/.agents/skills"
+def ours(link: Path) -> bool:
+    """Whether the path is a link this sync made: one into the ben marketplace."""
+    return link.is_symlink() and Path(os.readlink(link)).is_relative_to(BEN_SKILLS)
 
-    if [[ ! -d "$claude_skills" ]]; then
-        warn "ben marketplace skills missing at $claude_skills"
+
+def sync_codex_skills() -> None:
+    if not BEN_SKILLS.is_dir():
+        warn(f"ben marketplace skills missing at {BEN_SKILLS}")
         return
-    fi
-
-    if [[ -e "$agent_skills" && ! -d "$agent_skills" ]]; then
-        warn "$agent_skills exists but is not a directory"
+    if AGENT_SKILLS.exists() and not AGENT_SKILLS.is_dir():
+        warn(f"{AGENT_SKILLS} exists but is not a directory")
         return
-    fi
-    mkdir -p "$agent_skills"
+    AGENT_SKILLS.mkdir(parents=True, exist_ok=True)
 
-    local skill name dest existing
-    for skill in "$claude_skills"/*; do
-        [[ -d "$skill" ]] || continue
-        name="$(basename "$skill")"
-        [[ "$name" == .* ]] && continue
-        dest="$agent_skills/$name"
-        if [[ -L "$dest" ]]; then
-            local target
-            target="$(readlink "$dest")"
-            if [[ "$target" == "$claude_skills"/* ]]; then
-                ln -sfn "$skill" "$dest"
-            else
-                warn "Agent skill $dest links outside the ben marketplace, leaving it alone"
-            fi
-        elif [[ -e "$dest" ]]; then
-            warn "Agent skill $dest already exists and is not a symlink"
-        else
-            ln -s "$skill" "$dest"
-        fi
-    done
+    for skill in sorted(BEN_SKILLS.iterdir()):
+        if not skill.is_dir() or skill.name.startswith("."):
+            continue
+        dest = AGENT_SKILLS / skill.name
+        if ours(dest):
+            dest.unlink()
+        elif dest.is_symlink():
+            warn(
+                f"Agent skill {dest} links outside the ben marketplace, "
+                "leaving it alone"
+            )
+            continue
+        elif dest.exists():
+            warn(f"Agent skill {dest} already exists and is not a symlink")
+            continue
+        dest.symlink_to(skill)
 
-    # Remove stale links created by this sync, without touching independently
-    # installed skills such as agent-browser or dogfood.
-    for existing in "$agent_skills"/*; do
-        [[ -L "$existing" ]] || continue
-        local target
-        target="$(readlink "$existing")"
-        if [[ "$target" == "$claude_skills"/* && ! -e "$existing" ]]; then
-            rm "$existing"
-        fi
-    done
+    # Remove the links of skills that have gone, without touching
+    # independently installed skills such as agent-browser or dogfood.
+    for existing in AGENT_SKILLS.iterdir():
+        if ours(existing) and not existing.exists():
+            existing.unlink()
 
-    info "Exposed Claude personal skills to Codex and agy in $agent_skills"
-}
+    info(f"Exposed Claude personal skills to Codex and agy in {AGENT_SKILLS}")
 
-# agy reads global skills only from ~/.gemini/config/skills, so point that at
-# the shared directory Codex reads.
-link_agy_skills() {
-    local agy_skills="$HOME/.gemini/config/skills"
 
-    if [[ -e "$agy_skills" && ! -L "$agy_skills" ]]; then
-        warn "$agy_skills is a real directory, not linking it to ~/.agents/skills"
+def link_agy_skills() -> None:
+    """agy reads global skills only from ~/.gemini/config/skills, so point
+    that at the shared directory Codex reads."""
+    if AGY_SKILLS.exists() and not AGY_SKILLS.is_symlink():
+        warn(f"{AGY_SKILLS} is a real directory, not linking it to ~/.agents/skills")
         return
-    fi
-    mkdir -p "$(dirname "$agy_skills")"
-    ln -sfn "$HOME/.agents/skills" "$agy_skills"
-}
+    AGY_SKILLS.parent.mkdir(parents=True, exist_ok=True)
+    AGY_SKILLS.unlink(missing_ok=True)
+    AGY_SKILLS.symlink_to(AGENT_SKILLS)
 
-sync_claude_plugins
-sync_codex_skills
-link_agy_skills
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Synchronise the agent configuration symlinks can't hold."
+    )
+    parser.add_argument(
+        "--update-claude",
+        action="store_true",
+        help="pull Claude marketplaces and refresh installed plugins",
+    )
+    args = parser.parse_args()
+    sync_claude_plugins(update=args.update_claude)
+    sync_codex_skills()
+    link_agy_skills()
+
+
+if __name__ == "__main__":
+    main()

@@ -795,7 +795,7 @@ def check_tools(machine: Machine, _desired: Desired) -> Iterator[Result]:
 
 
 def check_script_deps(_machine: Machine, _desired: Desired) -> Iterator[Result]:
-    # Hard requirements of bin/ scripts: jq (sync-agent-config), uv (every
+    # Hard requirements of bin/ scripts: jq (wiz-due, unit-oncall), uv (every
     # Python script, this one included) and ast-grep (the code-search tool
     # claude/CLAUDE.md prescribes). `mise which` finds a mise-managed tool
     # even when the calling shell hasn't activated mise.
