@@ -3,21 +3,26 @@
 # commands that ~/.claude/CLAUDE.md forbids, so the rule holds even when the
 # instruction is missed.
 #
-#   git push --force / -f / +refspec / --mirror    use --force-with-lease
-#   git add . / ./ * / -A / -u / --all / --update   stage files by name
+#   git push --force / -f / +refspec / --mirror     use --force-with-lease
+#   git add -A / -u / --all / --update              stage files by name
+#   git add <whole tree>, git commit <whole tree>   stage files by name
 #   git commit -a / --all                           stage files by name
 #
-# A permission deny rule can't express the first: a prefix rule for
-# `git push --force` would also catch `--force-with-lease`. Exit 2 blocks the
-# call and hands the message back to the agent; anything else lets it through.
+# A whole-tree pathspec is one made only of `.`, `/` and `*` (`.`, `..`, `./*`,
+# `**`), with or without the top-of-repo magic (`:/`, `:(top)`). `git stage` is
+# read as `git add`.
+#
+# Permission deny rules can't express these: a rule matches a flag at one
+# position in the command, so it misses the flag elsewhere, inside a cluster
+# (`-fu`), or behind a wrapper or `bash -c`. Exit 2 blocks the call and hands
+# the message back to the agent; anything else lets it through.
 #
 # The perl program tokenises the command (quotes and backslashes honoured;
 # ; & | ( ) backticks and newlines end a segment), then for each segment skips
-# shell keywords, VAR=val assignments and the wrappers env/sudo/time/command/
-# nohup/exec to find the command. `git` is read as: global options, the
-# subcommand, then its flag clusters. `bash -c STRING`, `sh -c` and `eval`
-# recurse into the string. This is not a full shell parser: variable
-# expansion and heredocs are not followed.
+# shell keywords, VAR=val assignments and the wrappers in %WRAPPER to find the
+# command. `git` is read as: global options, the subcommand, then its flag
+# clusters. `bash -c STRING`, `sh -c` and `eval` recurse into the string. This
+# is not a full shell parser: variable expansion and heredocs are not followed.
 #
 # The guard fails closed: without jq or perl it exits 2, since it cannot
 # inspect the command.
@@ -41,9 +46,16 @@ use warnings;
 my %GLOBAL_VALUE = map { $_ => 1 }
     qw(-C -c --git-dir --work-tree --namespace --super-prefix --config-env);
 my %COMMIT_LONG_VALUE = map { $_ => 1 }
-    qw(--message --file --author --date --template --reuse-message --reedit-message);
-my %SKIP = map { $_ => 1 }
-    qw({ } ! if then else elif do while until time command nohup exec builtin);
+    qw(--message --file --author --date --template --reuse-message --reedit-message
+       --fixup --squash --cleanup --trailer --pathspec-from-file);
+my %SKIP = map { $_ => 1 } qw({ } ! if then else elif do while until);
+# Commands that run the command after them, each with the letters of its
+# options that take a separate value.
+my %WRAPPER = (
+    env => 'uC', sudo => 'ughpCDrtUT', nice => 'n', timeout => 'sk',
+    stdbuf => 'ioe', exec => 'a', time => '', command => '', builtin => '',
+    nohup => '', setsid => '', noglob => '',
+);
 
 sub segments {
     my ($s) = @_;
@@ -103,6 +115,12 @@ sub check_push {
     return;
 }
 
+sub whole_tree {
+    my ($p) = @_;
+    my $top = $p =~ s{^:(?:/|\(top\))}{};
+    return $p =~ m{^[./*]+$} || ($top && $p eq '');
+}
+
 sub check_add {
     my @a = @_;
     my $paths = 0;
@@ -113,8 +131,8 @@ sub check_add {
                 if $x eq '--all' || $x eq '--update' || $x =~ /^-[a-zA-Z]*[Au]/;
             next;
         }
-        return "bulk staging: stage specific files by name, not git add . or *"
-            if $x eq '.' || $x eq './' || $x eq '*';
+        return "bulk staging: stage specific files by name, not a whole tree (. .. :/ *)"
+            if whole_tree($x);
     }
     return;
 }
@@ -122,10 +140,15 @@ sub check_add {
 sub check_commit {
     my @a = @_;
     my $msg = "bulk staging: git commit -a stages every tracked change; stage specific files by name";
+    my $tree = "bulk staging: git commit with a whole-tree pathspec (. .. :/ *) commits every tracked change under it; stage specific files by name";
+    my $paths = 0;
     while (@a) {
         my $x = shift @a;
-        last if $x eq '--';
-        next unless $x =~ /^-/;
+        if (!$paths && $x eq '--') { $paths = 1; next }
+        if ($paths || $x !~ /^-/) {
+            return $tree if whole_tree($x);
+            next;
+        }
         return $msg if $x eq '--all';
         if ($x =~ /^--/) {
             shift @a if $COMMIT_LONG_VALUE{$x};
@@ -153,7 +176,7 @@ sub check_git {
     return unless @a;
     my $sub = shift @a;
     return check_push(@a)   if $sub eq 'push';
-    return check_add(@a)    if $sub eq 'add';
+    return check_add(@a)    if $sub eq 'add' || $sub eq 'stage';
     return check_commit(@a) if $sub eq 'commit';
     return;
 }
@@ -163,24 +186,17 @@ sub check_segment {
     while (@t) {
         my $t = $t[0];
         if ($SKIP{$t} || $t =~ /^\w+=/) { shift @t; next }
-        if ($t eq 'env') {
-            shift @t;
-            while (@t && ($t[0] =~ /^-/ || $t[0] =~ /^\w+=/)) {
-                my $o = shift @t;
-                shift @t if $o eq '-u' || $o eq '-C';
-            }
-            next;
-        }
-        if ($t eq 'sudo') {
+        (my $b = $t) =~ s{.*/}{};
+        if (defined(my $valued = $WRAPPER{$b})) {
             shift @t;
             while (@t && $t[0] =~ /^-/) {
                 my $o = shift @t;
                 last if $o eq '--';
-                shift @t if $o =~ /^-[ughpCDrtUT]$/;
+                shift @t if length($o) == 2 && index($valued, substr($o, 1)) >= 0;
             }
+            shift @t if $b eq 'timeout';    # its duration
             next;
         }
-        (my $b = $t) =~ s{.*/}{};
         return check_git(@t[1 .. $#t]) if $b eq 'git';
         return scan(join ' ', @t[1 .. $#t]) if $b eq 'eval';
         if ($b =~ /^(?:ba|z|da|k)?sh$/) {
