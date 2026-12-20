@@ -1,563 +1,939 @@
-#!/usr/bin/env bash
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["httpx>=0.28", "typer>=0.15"]
 #
-# kiosk --- provision a machine that boots straight into a fullscreen
-# Chromium kiosk at a given URL, joined to Tailscale. Two targets:
-#
-#   pi    flash an SD card for a Raspberry Pi 4/5
-#   wyse  network-install a Dell Wyse 5070 thin client cabled to this machine
-#
-# Both targets end up with the same session: cloud-init creates the user,
-# joins the wifi, installs Tailscale, and wires up a labwc session whose only
-# job is running Chromium in kiosk mode (the assets in lib/kiosk/, rendered by
-# lib/kiosk/render.py). Only how the OS gets onto the disk differs.
-#
-# pi: cloud-init ships on every Raspberry Pi OS image since the Trixie release
-# (Nov 2025), so this flashes the stock desktop image and drops `user-data` and
-# `network-config` onto the FAT32 boot partition. No SDM, no chroot image
-# surgery --- this replaces the SDM pipeline in the panic and
-# imaginative-restoration repos, from which the kiosk session config is ported.
-# The kiosk URL lives at /kiosk-url.txt on the boot partition, so it can be
-# changed by mounting the card on any machine.
-#
-# wyse: the box's eMMC is soldered on, so it installs over the network instead.
-# Cable the Wyse straight into a spare NIC here and run this; it serves DHCP,
-# DNS and TFTP on that NIC (NAT to this machine's uplink), the Wyse PXE-boots
-# an unattended Debian install (lib/kiosk/wyse/preseed.cfg), late_command
-# seeds cloud-init with the same user-data a Pi gets, and first boot phones
-# home. One box per run, needing no keyboard or display. Many Wyse 5070s have
-# no wifi card, so they need ethernet where they're deployed.
-# lib/kiosk/wyse/provision.sh has the mechanism, and what to set in each box's
-# BIOS once it's installed.
-#
-#   kiosk --target pi --url https://example.com --hostname lobby-pi \
-#         --wifi-ssid MyNet --wifi-password secret \
-#         --tailscale-authkey tskey-auth-... --ssh-key ~/.ssh/id_ed25519.pub
-#   kiosk --target wyse --interface eno1 --url https://example.com \
-#         --hostname lobby-1 --tailscale-tag tag:signage \
-#         --ssh-key ~/.ssh/id_ed25519.pub
-#
-# On either, `sudo kiosk-set-url <url>` changes the URL on the running kiosk
-# (e.g. over `tailscale ssh`).
-#
-# Notes:
-#   - The Pi image boots a Pi 3, but 1 GB of RAM plus a known Chromium-on-Pi-3
-#     regression make that best-effort.
-#   - Tailscale is installed on first boot, so the kiosk needs network then
-#     (it's an online kiosk; it needs network anyway).
-#   - With --tailscale-tag, the auth key is minted per kiosk through the
-#     Tailscale OAuth client in TS_OAUTH_CLIENT_ID/TS_OAUTH_CLIENT_SECRET
-#     (scopes: auth keys + devices core, owning the tag), and any existing
-#     node with the same name and tag is removed once the kiosk is written.
-#     Only the single-use key goes on the kiosk, never the client secret.
-#     Tagged nodes never expire, so the kiosk stays on the tailnet.
-#   - A watchdog timer restarts Chromium when it is showing an error page or
-#     a crashed renderer rather than the kiosk URL's site.
-#   - --output-mode pins every display to one mode (for a screen whose
-#     preferred mode is wrong or that won't take it); it lives in
-#     /etc/kiosk-output-mode.txt and is applied each time Chromium starts.
+# [tool.uv]
+# exclude-newer = "7 days"
+# ///
+"""kiosk: provision a machine that boots straight into a fullscreen
+Chromium kiosk at a given URL, joined to Tailscale. Two targets:
 
-set -euo pipefail
+  pi    flash an SD card for a Raspberry Pi 4/5
+  wyse  network-install a Dell Wyse 5070 thin client cabled to this machine
 
-readonly IMAGE_URL="${PI_KIOSK_IMAGE_URL:-https://downloads.raspberrypi.com/raspios_arm64_latest}"
-readonly CACHE_DIR="${PI_KIOSK_CACHE_DIR:-$HOME/.cache/raspios-images}"
+Both targets end up with the same session: cloud-init creates the user,
+joins the wifi, installs Tailscale, and wires up a labwc session whose only
+job is running Chromium in kiosk mode (the assets in lib/kiosk/, rendered by
+lib/kiosk/render.py). Only how the OS gets onto the disk differs.
 
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-NC='\033[0m'
+pi: cloud-init ships on every Raspberry Pi OS image since the Trixie release
+(Nov 2025), so this flashes the stock desktop image and drops `user-data` and
+`network-config` onto the FAT32 boot partition. No SDM, no chroot image
+surgery --- this replaces the SDM pipeline in the panic and
+imaginative-restoration repos, from which the kiosk session config is ported.
+The kiosk URL lives at /kiosk-url.txt on the boot partition, so it can be
+changed by mounting the card on any machine.
 
-info() { echo -e "${GREEN}$*${NC}"; }
-warn() { echo -e "${YELLOW}$*${NC}"; }
-die() {
-    echo -e "${RED}Error: $*${NC}" >&2
-    exit 1
-}
+wyse: the box's eMMC is soldered on, so it installs over the network instead.
+Cable the Wyse straight into a spare NIC here and run this; it serves DHCP,
+DNS and TFTP on that NIC (NAT to this machine's uplink), the Wyse PXE-boots
+an unattended Debian install (lib/kiosk/wyse/preseed.cfg), late_command
+seeds cloud-init with the same user-data a Pi gets, and first boot phones
+home. One box per run, needing no keyboard or display. Many Wyse 5070s have
+no wifi card, so they need ethernet where they're deployed.
+"The wyse target" below has the mechanism, and what to set in each box's BIOS
+once it's installed.
 
-usage() {
-    cat <<EOF
-Usage: kiosk --target pi|wyse [OPTIONS]
+  kiosk --target pi --url https://example.com --hostname lobby-pi \
+        --wifi-ssid MyNet --wifi-password secret \
+        --tailscale-authkey tskey-auth-... --ssh-key ~/.ssh/id_ed25519.pub
+  kiosk --target wyse --interface eno1 --url https://example.com \
+        --hostname lobby-1 --tailscale-tag tag:signage \
+        --ssh-key ~/.ssh/id_ed25519.pub
 
-Provision a Raspberry Pi (SD card) or Dell Wyse thin client (network install)
-as a Chromium web kiosk.
+On either, `sudo kiosk-set-url <url>` changes the URL on the running kiosk
+(e.g. over `tailscale ssh`).
 
-Required:
-    --target <pi|wyse>           What to provision
-    --url <url>                  URL to display in kiosk mode
+Notes:
+  - The Pi image boots a Pi 3, but 1 GB of RAM plus a known Chromium-on-Pi-3
+    regression make that best-effort.
+  - Tailscale is installed on first boot, so the kiosk needs network then
+    (it's an online kiosk; it needs network anyway).
+  - With --tailscale-tag, the auth key is minted per kiosk through the
+    Tailscale OAuth client in TS_OAUTH_CLIENT_ID/TS_OAUTH_CLIENT_SECRET
+    (scopes: auth keys + devices core, owning the tag), and any existing
+    node with the same name and tag is removed once the kiosk is written.
+    Only the single-use key goes on the kiosk, never the client secret.
+    Tagged nodes never expire, so the kiosk stays on the tailnet.
+  - A watchdog timer restarts Chromium when it is showing an error page or
+    a crashed renderer rather than the kiosk URL's site.
+  - --output-mode pins every display to one mode (for a screen whose
+    preferred mode is wrong or that won't take it); it lives in
+    /etc/kiosk-output-mode.txt and is applied each time Chromium starts.
 
-Identity:
-    --hostname <name>            Hostname (default: pi-kiosk / wyse-kiosk)
-    --username <user>            Admin account name (default: kiosk)
-    --password <pass>            Optional console password (default: locked)
-    --ssh-key <path>             Required SSH public key; SSH is key-only
+The wyse target
 
-Network:
-    --wifi-ssid <ssid>           WiFi network name
-    --wifi-password <pass>       WiFi password (WPA2-PSK)
-    --wifi-enterprise-user <u>   Enterprise (802.1X) WiFi username
-    --wifi-enterprise-pass <p>   Enterprise (802.1X) WiFi password
-    --wifi-ca-cert <path>        Required PEM CA certificate for enterprise WiFi
-    --wifi-domain-suffix <name>  Required RADIUS server DNS suffix for enterprise WiFi
-    --wifi-country <cc>          WiFi regulatory country (default: AU)
-    --tailscale-authkey <key>    Tailscale auth key for automatic join
-    --tailscale-tag <tag[,tag]>  Mint a single-use key with these tags via the
-                                 OAuth client (instead of --tailscale-authkey)
+While it runs, the NIC is taken from NetworkManager and given
+WYSE_SERVER_IP, and a private dnsmasq serves DHCP, DNS and TFTP on it, with
+NAT out of this machine's uplink so the installer and first boot can reach
+Debian's mirror and Tailscale. Everything is undone on exit, however it
+exits.
 
-Display:
-    --output-mode <WxH[@RHz]>    Pin every output to this mode, e.g.
-                                 3840x2160@30Hz (default: the screen's preferred)
+The Wyse UEFI-PXE-boots Debian's signed netboot shim and GRUB; grub.cfg
+starts an unattended install (preseed.cfg, served over HTTP by
+lib/kiosk/serve.py with this box's user-data). late.sh seeds cloud-init and
+calls back, at which point serve.py swaps grub.cfg for installed.cfg before
+replying, so a box that still boots the network first boots its disk. First
+boot phones home, reboots into the kiosk, and this checks over SSH that
+Chromium is up.
+Chromium loads no page until a display is connected, so without one the
+check stops at "running" (it loads once a display is plugged in). The box
+routes through this machine only while this runs: afterwards it shows
+Chromium's error page and is off the tailnet until it's on a real network.
 
-Target:
-    --device <dev>               pi: SD card device (default: auto-detect)
-    --interface <nic>            wyse: NIC the Wyse is cabled to (required)
+A factory-fresh Wyse 5070 tries the network before its eMMC, so it needs no
+keyboard or display here: cable it, power it on. If it boots its disk
+instead, F12 at power-on picks the onboard NIC (UEFI IPv4). Once the install
+is done, in the BIOS (F2; Dell's default password on Wyse units is often
+"Fireport"): set Power Management > AC Recovery to Power On, so the kiosk
+comes back after a power cut, and put the eMMC ahead of network boot. Many
+5070s have no wifi card; the check warns when one was given wifi settings
+but has none, and then it needs ethernet (or a USB wifi adapter) where it
+goes.
+"""
 
-Other:
-    --test                       Generate config into a temp dir; don't
-                                 flash or serve
+from __future__ import annotations
 
-Examples:
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import ExitStack
+from pathlib import Path
+from typing import Annotated, NoReturn
+
+import httpx
+import typer
+
+IMAGE_URL = os.environ.get(
+    "PI_KIOSK_IMAGE_URL", "https://downloads.raspberrypi.com/raspios_arm64_latest"
+)
+IMAGE_CACHE = Path(
+    os.environ.get("PI_KIOSK_CACHE_DIR") or Path.home() / ".cache/raspios-images"
+)
+KIOSK_CACHE = Path(os.environ.get("KIOSK_CACHE_DIR") or Path.home() / ".cache/kiosk")
+ASSETS = Path(__file__).resolve().parent.parent / "lib" / "kiosk"
+TS_API = "https://api.tailscale.com/api/v2"
+
+WYSE_SERVER_IP = "192.168.242.1"
+WYSE_HTTP_PORT = "8242"
+WYSE_SUBNET = "192.168.242.0/24"
+DEBIAN_SUITE = "trixie"
+NETBOOT_URL = (
+    f"https://deb.debian.org/debian/dists/{DEBIAN_SUITE}"
+    "/main/installer-amd64/current/images"
+)
+
+DOMAIN = r"[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?"
+SYSTEM_MOUNT = re.compile(r"/|/boot(/.*)?|/home|/usr|/var|\[SWAP\]")
+STACKED_VOLUME = re.compile(r"lvm|crypt|raid[0-9]*|md")
+
+COLOUR = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+
+
+def paint(code: str, text: str) -> str:
+    return f"\033[{code}m{text}\033[0m" if COLOUR else text
+
+
+def info(text: str) -> None:
+    print(paint("0;32", text), flush=True)
+
+
+def warn(text: str) -> None:
+    print(paint("1;33", text), flush=True)
+
+
+def die(text: str) -> NoReturn:
+    print(paint("0;31", f"Error: {text}"), file=sys.stderr)
+    raise SystemExit(1)
+
+
+def sh(
+    *command: object, sudo: bool = False, check: bool = True, stdin: str | None = None
+) -> subprocess.CompletedProcess[str]:
+    words = [*(["sudo"] if sudo else []), *map(str, command)]
+    return subprocess.run(words, input=stdin, text=True, check=check)
+
+
+def said(*command: object, sudo: bool = False) -> str | None:
+    """What the command printed, or None when it failed."""
+    words = [*(["sudo"] if sudo else []), *map(str, command)]
+    done = subprocess.run(words, capture_output=True, text=True, check=False)
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def need_tools(*tools: str) -> None:
+    missing = [tool for tool in tools if not shutil.which(tool)]
+    if missing:
+        die(f"missing required tools: {' '.join(missing)}")
+
+
+# ---------------------------------------------------------------------------
+# Downloads, each checked against the SHA-256 its publisher lists beside it.
+
+
+def published_sha(listing: str, name: str) -> str | None:
+    """The checksum a `sha256sum` listing gives for the name."""
+    rows = (
+        line.split()
+        for line in httpx.get(listing, follow_redirects=True)
+        .raise_for_status()
+        .text.splitlines()
+    )
+    return next((row[0] for row in rows if row[1:] == [name]), None)
+
+
+def sha256(path: Path) -> str:
+    with path.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def fetch_verified(url: str, dest: Path, sha: str) -> Path:
+    """Download the URL to dest unless it is already there with that SHA-256;
+    verify either way."""
+    if dest.is_file() and sha256(dest) == sha:
+        return dest
+    warn(f"Downloading {url} ...")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    partial = dest.with_name(f"{dest.name}.partial")
+    with (
+        httpx.stream("GET", url, follow_redirects=True, timeout=60) as response,
+        partial.open("wb") as file,
+    ):
+        response.raise_for_status()
+        size = int(response.headers.get("content-length", 0)) or None
+        with typer.progressbar(length=size, file=sys.stderr) as bar:
+            for chunk in response.iter_bytes(1 << 20):
+                file.write(chunk)
+                bar.update(len(chunk))
+    if sha256(partial) != sha:
+        partial.unlink()
+        die(f"checksum mismatch for {url}")
+    return partial.replace(dest)
+
+
+def fetch_image() -> Path:
+    """Raspberry Pi OS, compressed: flashing decompresses on the fly. IMAGE_URL
+    is the "latest" redirect, resolved so the cache is keyed by the release's
+    filename and a new release is a new download."""
+    resolved = str(httpx.head(IMAGE_URL, follow_redirects=True).raise_for_status().url)
+    name = resolved.rsplit("/", 1)[-1]
+    sha = published_sha(f"{resolved}.sha256", name)
+    if not sha:
+        die(f"could not read the image's SHA-256: {resolved}.sha256")
+    return fetch_verified(resolved, IMAGE_CACHE / name, sha)
+
+
+def fetch_netboot() -> Path:
+    """Debian's netboot tree, keyed by checksum, so a point release fetches
+    afresh."""
+    sha = published_sha(f"{NETBOOT_URL}/SHA256SUMS", "./netboot/netboot.tar.gz")
+    if not sha:
+        die("could not read Debian's SHA256SUMS")
+    dest = KIOSK_CACHE / f"debian-{DEBIAN_SUITE}" / "netboot.tar.gz"
+    return fetch_verified(f"{NETBOOT_URL}/netboot/netboot.tar.gz", dest, sha)
+
+
+# ---------------------------------------------------------------------------
+# The SD card.
+
+
+def find_sd_card() -> str:
+    """The one card in this machine, or the one chosen from several. sd*
+    devices must be removable; mmcblk* readers are accepted regardless,
+    because built-in SD readers often report removable=0. Size-gated to
+    2--256GB either way, which excludes system disks."""
+    cards: list[tuple[str, str]] = []
+    for path in sorted(Path("/sys/block").iterdir()):
+        name = path.name
+        if not re.fullmatch(r"sd[a-z]+|mmcblk[0-9]+", name):
+            continue
+        if name.startswith("sd") and (path / "removable").read_text().strip() != "1":
+            continue
+        size, _, model = (
+            said("lsblk", "-b", "-d", "-n", "-o", "SIZE,MODEL", f"/dev/{name}") or "0"
+        ).partition(" ")
+        gigabytes = int(size) // 2**30
+        if 2 <= gigabytes <= 256:
+            cards.append(
+                (
+                    f"/dev/{name}",
+                    f"{gigabytes}GB - {' '.join(model.split()) or 'Unknown'}",
+                )
+            )
+    if not cards:
+        die("no SD card found --- insert one and re-run (or pass --device)")
+    if len(cards) == 1:
+        warn(f"Found SD card: {cards[0][0]} ({cards[0][1]})")
+        return cards[0][0]
+    warn("Multiple candidate devices:")
+    for number, (device, description) in enumerate(cards, 1):
+        print(f"  {number}) {device} - {description}")
+    choice = input(f"Select device (1-{len(cards)}): ")
+    if not choice.isdecimal() or not 1 <= int(choice) <= len(cards):
+        die("invalid selection")
+    return cards[int(choice) - 1][0]
+
+
+def check_target_device(device: str) -> None:
+    """An explicit --device skips find_sd_card's removable and size checks, so
+    refuse anything that isn't a whole disk or that this machine runs from."""
+    kind = said("lsblk", "-d", "-n", "-o", "TYPE", device)
+    if kind is None:
+        die(f"lsblk can't read {device}")
+    if kind != "disk":
+        die(f"{device} is a {kind}, not a whole disk")
+    mounts = (said("lsblk", "-n", "-o", "MOUNTPOINTS", device) or "").split("\n")
+    in_use = [m.strip() for m in mounts if SYSTEM_MOUNT.fullmatch(m.strip())]
+    if in_use:
+        die(
+            f"{device} holds this machine's {' '.join(in_use)} --- refusing to erase it"
+        )
+    kinds = (said("lsblk", "-n", "-o", "TYPE", device) or "").split()
+    if any(STACKED_VOLUME.fullmatch(kind) for kind in kinds):
+        die(f"{device} holds LVM, encrypted or RAID volumes --- refusing to erase it")
+
+
+def flash_image(image: Path, device: str) -> None:
+    # Unmount anything auto-mounted from a previous life of this card.
+    for part in Path(device).parent.glob(f"{Path(device).name}?*"):
+        if part.is_block_device():
+            sh("umount", part, sudo=True, check=False)
+    warn(f"Flashing {image.name} -> {device} (this takes a few minutes)...")
+    with subprocess.Popen(["xz", "-dc", str(image)], stdout=subprocess.PIPE) as xz:
+        subprocess.run(
+            ["sudo", "dd", f"of={device}", "bs=4M", "status=progress", "conv=fsync"],
+            stdin=xz.stdout,
+            check=True,
+        )
+    if xz.returncode != 0:
+        die(f"xz could not read {image}")
+    sh("partprobe", device, sudo=True, check=False)
+    time.sleep(2)
+    info("✓ Image written")
+
+
+def boot_partition(device: str) -> str:
+    return f"{device}p1" if device[-1].isdigit() else f"{device}1"
+
+
+# ---------------------------------------------------------------------------
+# Tailscale API, through the OAuth client.
+
+
+def ts_client() -> httpx.Client:
+    credentials = {
+        "client_id": os.environ["TS_OAUTH_CLIENT_ID"],
+        "client_secret": os.environ["TS_OAUTH_CLIENT_SECRET"],
+    }
+    token = httpx.post(f"{TS_API}/oauth/token", data=credentials).raise_for_status()
+    bearer = {"Authorization": f"Bearer {token.json()['access_token']}"}
+    return httpx.Client(base_url=TS_API, headers=bearer, timeout=30)
+
+
+def ts_mint_authkey(ts: httpx.Client, tags: list[str], hostname: str) -> str:
+    """Single-use, preauthorized, tagged; a week to get the kiosk booted."""
+    create = {
+        "reusable": False,
+        "ephemeral": False,
+        "preauthorized": True,
+        "tags": tags,
+    }
+    body = {
+        "capabilities": {"devices": {"create": create}},
+        "expirySeconds": 604800,
+        "description": f"kiosk {hostname}",
+    }
+    return ts.post("/tailnet/-/keys", json=body).raise_for_status().json()["key"]
+
+
+def ts_remove_stale_nodes(ts: httpx.Client, tags: list[str], hostname: str) -> None:
+    """The kiosk's previous incarnation would otherwise keep the name, and the
+    new node would join as <hostname>-1. Only nodes carrying one of the
+    kiosk's tags are touched, so a same-named personal machine is safe."""
+    devices = ts.get("/tailnet/-/devices").raise_for_status().json()["devices"]
+    for device in devices:
+        named = device["name"].split(".")[0] == hostname
+        if named and set(device.get("tags") or []) & set(tags):
+            warn(f"Removing previous tailnet node {device['name']}")
+            ts.delete(f"/device/{device['id']}").raise_for_status()
+
+
+def mint_tailscale_key(values: dict[str, str], tags: list[str]) -> httpx.Client | None:
+    """With tags, put a freshly minted key in the values and return the client
+    that minted it."""
+    if not tags:
+        return None
+    try:
+        ts = ts_client()
+    except httpx.HTTPError as error:
+        die(f"Tailscale OAuth token request failed ({error})")
+    try:
+        values["tailscale_key"] = ts_mint_authkey(ts, tags, values["hostname"])
+    except httpx.HTTPError as error:
+        die(
+            f"Tailscale auth key mint failed (does the OAuth client own "
+            f"{','.join(tags)}?) ({error})"
+        )
+    info("✓ Minted single-use Tailscale auth key")
+    return ts
+
+
+def generate_config(values: dict[str, str], work: Path) -> None:
+    """Render cloud-init's files into work (lib/kiosk/render.py)."""
+    render = ["uv", "run", "--locked", "--script", str(ASSETS / "render.py"), str(work)]
+    done = subprocess.run(render, input=json.dumps(values), text=True, check=False)
+    if done.returncode != 0:
+        raise SystemExit(done.returncode)
+
+
+# ---------------------------------------------------------------------------
+# The pi target.
+
+
+def provision_pi(
+    values: dict[str, str], tags: list[str], device: str, work: Path
+) -> None:
+    device = device or find_sd_card()
+    if not Path(device).is_block_device():
+        die(f"not a block device: {device}")
+    check_target_device(device)
+
+    warn(f"WARNING: this will ERASE all data on {device}")
+    sh("lsblk", "-d", "-o", "NAME,SIZE,MODEL", device)
+    if input("Continue? (yes/no): ") != "yes":
+        print("Aborted.")
+        return
+
+    # Mint before erasing anything, so an API failure leaves the card as it was.
+    ts = mint_tailscale_key(values, tags)
+    generate_config(values, work)
+    flash_image(fetch_image(), device)
+
+    # Drop cloud-init's config on the boot partition.
+    mount = Path(tempfile.mkdtemp(prefix="kiosk-boot-"))
+    try:
+        sh("mount", boot_partition(device), mount, sudo=True)
+        for name in ("user-data", "network-config", "kiosk-url.txt"):
+            if (work / name).is_file():
+                sh("cp", work / name, mount / name, sudo=True)
+    finally:
+        sh("umount", mount, sudo=True, check=False)
+        mount.rmdir()
+    sh("sync")
+
+    if ts:
+        ts_remove_stale_nodes(ts, tags, values["hostname"])
+
+    info("✓ SD card ready --- eject it and boot the Pi.")
+    print("\nFirst boot takes a few minutes (cloud-init + Tailscale install).")
+    if values["tailscale_key"]:
+        print(
+            "It joins Tailscale on first boot, which can't be checked from here: once\n"
+            f"{values['hostname']} shows in 'tailscale status', reach it with: "
+            f"tailscale ssh {values['username']}@{values['hostname']}"
+        )
+    print(
+        "Change the URL later with: sudo kiosk-set-url <url>  "
+        "(or edit kiosk-url.txt on the card)"
+    )
+
+
+# ---------------------------------------------------------------------------
+# The wyse target. Each step that changes this machine registers its undoing,
+# so leaving the ExitStack puts back exactly what was changed, in reverse.
+
+NFT_RULES = f"""\
+table ip kiosk_pxe {{
+    chain postrouting {{
+        type nat hook postrouting priority srcnat;
+        ip saddr {WYSE_SUBNET} oifname != "@IFACE@" masquerade
+    }}
+    chain forward {{
+        type filter hook forward priority filter;
+        iifname "@IFACE@" accept
+        oifname "@IFACE@" ct state established,related accept
+    }}
+}}
+"""
+DNSMASQ_CONF = f"""\
+interface=@IFACE@
+bind-interfaces
+except-interface=lo
+listen-address={WYSE_SERVER_IP}
+resolv-file=@UPSTREAM@
+dhcp-range=192.168.242.100,192.168.242.199,255.255.255.0,1h
+dhcp-option=option:router,{WYSE_SERVER_IP}
+dhcp-option=option:dns-server,{WYSE_SERVER_IP}
+dhcp-authoritative
+dhcp-leasefile=@PXE@/leases
+enable-tftp
+tftp-root=@PXE@/tftp
+dhcp-match=set:efi64,option:client-arch,7
+dhcp-match=set:efi64,option:client-arch,9
+dhcp-boot=tag:efi64,debian-installer/amd64/bootnetx64.efi
+log-dhcp
+log-facility=@PXE@/dnsmasq.log
+pid-file=@PXE@/dnsmasq.pid
+"""
+# Line 1: wifi device or not; line 2: display connected or not; line 3: on the
+# tailnet or not; then Chromium's DevTools page list, which stays closed until
+# a display is connected.
+PROBE = """\
+systemctl --user is-active chromium-kiosk.service >/dev/null || exit 1
+nmcli -t -f TYPE device | grep -qx wifi && echo wifi || echo nowifi
+grep -qx connected /sys/class/drm/card*-*/status 2>/dev/null && echo display || echo nodisplay
+tailscale status --peers=false >/dev/null 2>&1 && echo tailnet || echo notailnet
+curl -fsS http://127.0.0.1:9222/json/list 2>/dev/null || true"""
+
+
+def wyse_network_up(interface: str, undo: ExitStack) -> None:
+    """Take the NIC from NetworkManager, give it WYSE_SERVER_IP and NAT its
+    subnet out of this machine's uplink."""
+    state = said("nmcli", "-g", "GENERAL.STATE", "device", "show", interface)
+    if state and any("unmanaged" not in line for line in state.splitlines()):
+        sh("nmcli", "device", "set", interface, "managed", "no", sudo=True)
+        undo.callback(
+            sh,
+            "nmcli",
+            "device",
+            "set",
+            interface,
+            "managed",
+            "yes",
+            sudo=True,
+            check=False,
+        )
+    sh("ip", "link", "set", interface, "up", sudo=True)
+    address = f"{WYSE_SERVER_IP}/24"
+    sh("ip", "addr", "add", address, "dev", interface, sudo=True)
+    undo.callback(
+        sh, "ip", "addr", "del", address, "dev", interface, sudo=True, check=False
+    )
+    if Path("/proc/sys/net/ipv4/ip_forward").read_text().strip() != "1":
+        sh("sysctl", "-q", "net.ipv4.ip_forward=1", sudo=True)
+        undo.callback(
+            sh, "sysctl", "-q", "net.ipv4.ip_forward=0", sudo=True, check=False
+        )
+    sh("nft", "-f", "-", sudo=True, stdin=NFT_RULES.replace("@IFACE@", interface))
+    undo.callback(
+        sh, "nft", "delete", "table", "ip", "kiosk_pxe", sudo=True, check=False
+    )
+
+
+def wyse_start_dnsmasq(interface: str, pxe: Path, undo: ExitStack) -> None:
+    upstream = Path("/run/systemd/resolve/resolv.conf")
+    conf = (
+        DNSMASQ_CONF.replace("@IFACE@", interface)
+        .replace("@PXE@", str(pxe))
+        .replace(
+            "@UPSTREAM@", str(upstream if upstream.is_file() else "/etc/resolv.conf")
+        )
+    )
+    (pxe / "dnsmasq.conf").write_text(conf)
+    if sh(
+        "dnsmasq", f"--conf-file={pxe / 'dnsmasq.conf'}", sudo=True, check=False
+    ).returncode:
+        die(f"dnsmasq failed to start (see {pxe / 'dnsmasq.log'})")
+    pid = said("cat", pxe / "dnsmasq.pid", sudo=True)
+    undo.callback(sh, "kill", pid, sudo=True, check=False)
+
+
+def wyse_wait_event(
+    name: str, timeout: int, events: Path, serve: subprocess.Popen
+) -> str | None:
+    """Block until serve.py records the event, or timeout seconds pass (0 =
+    forever). The client IP that triggered it, or None on a timeout."""
+    deadline = time.monotonic() + timeout if timeout else None
+    while True:
+        for line in events.read_text().splitlines():
+            if line.startswith(f"{name} "):
+                return line.split(" ", 1)[1]
+        if serve.poll() is not None:
+            die("the provisioning HTTP server died")
+        if deadline and time.monotonic() >= deadline:
+            return None
+        time.sleep(5)
+
+
+def wyse_verify(ip: str, values: dict[str, str], ssh_key_file: Path) -> str:
+    """After the kiosk reboots: SSH in and report what Chromium is showing,
+    and whether the box can use the wifi it was given. Returns whether it is
+    on the tailnet: `tailnet`, `notailnet`, or `` when SSH never answered."""
+    user = values["username"]
+    options = ["BatchMode=yes", "ConnectTimeout=5", "StrictHostKeyChecking=no"]
+    options += ["UserKnownHostsFile=/dev/null", "LogLevel=ERROR"]
+    ssh = ["ssh", *(word for option in options for word in ("-o", option))]
+    if ssh_key_file.with_suffix("").is_file():
+        ssh += ["-i", str(ssh_key_file.with_suffix(""))]
+    wifi = display = tailnet = shown = ""
+    deadline = time.monotonic() + 600
+    confirmed = False
+    while time.monotonic() < deadline and not confirmed:
+        if (out := said(*ssh, f"{user}@{ip}", PROBE)) is not None:
+            wifi, display, tailnet, *listing = [*out.split("\n"), "", "", ""]
+            try:
+                pages = [
+                    p for p in json.loads("\n".join(listing)) if p["type"] == "page"
+                ]
+                shown = pages[0]["url"] if pages else ""
+            except json.JSONDecodeError:
+                shown = ""
+        if shown:
+            info(f"✓ Chromium is up, showing {shown}")
+            confirmed = True
+        elif display == "nodisplay":
+            info("✓ Chromium is running; no display is connected, so it has no page")
+            info("  to check yet (it loads once one is plugged in)")
+            confirmed = True
+        else:
+            time.sleep(10)
+    if not confirmed:
+        warn(f"Couldn't confirm Chromium over SSH ({user}@{ip}) --- check the screen")
+    if values["wifi_ssid"] and wifi == "nowifi":
+        warn(
+            f"This box has no wifi device, so {values['wifi_ssid']} can't be used: it needs"
+        )
+        warn("ethernet where it's deployed, or a USB wifi adapter Debian supports.")
+    if values["tailscale_key"] and tailnet == "notailnet":
+        warn(f"Tailscale isn't up on the kiosk: ssh {user}@{ip} and check")
+        warn("'sudo tailscale status' and 'sudo journalctl -u cloud-final'.")
+    return tailnet
+
+
+def provision_wyse(
+    values: dict[str, str],
+    tags: list[str],
+    interface: str,
+    ssh_key_file: Path,
+    work: Path,
+) -> None:
+    need_tools("dnsmasq", "nft", "ip", "python3", "tar", "ssh")
+    if not Path(f"/sys/class/net/{interface}").is_dir():
+        die(f"no such network interface: {interface}")
+    default_route = (said("ip", "-4", "route", "show", "default") or "").split()
+    if default_route[4:5] == [interface]:
+        die(f"{interface} carries this machine's default route --- pick a spare NIC")
+    if "inet" in (said("ip", "-4", "-o", "addr", "show", "dev", interface) or ""):
+        die(
+            f"{interface} already has an IPv4 address --- is it in use? Pick a spare NIC"
+        )
+
+    netboot = fetch_netboot()
+    ts = mint_tailscale_key(values, tags)
+    generate_config(values, work)
+    # Now, not after first boot: by then the new node has joined under this name.
+    if ts:
+        ts_remove_stale_nodes(ts, tags, values["hostname"])
+
+    user, hostname = values["username"], values["hostname"]
+    with ExitStack() as undo:
+        # work (private) holds the HTTP root, whose user-data carries the wifi
+        # and Tailscale secrets; pxe is world-readable, because dnsmasq drops
+        # to an unprivileged user before it serves TFTP.
+        pxe = Path(tempfile.mkdtemp(prefix="kiosk-pxe-"))
+        undo.callback(sh, "rm", "-rf", pxe, sudo=True, check=False)
+        pxe.chmod(0o755)
+        tftp, http, events = pxe / "tftp", work / "http", work / "events"
+        tftp.mkdir()
+        http.mkdir()
+        sh("tar", "-xzf", netboot, "-C", tftp)
+        installer = tftp / "debian-installer" / "amd64"
+        # Shim fetches GRUB from the TFTP root, not from beside itself.
+        shutil.copy(installer / "grubx64.efi", tftp)
+        grub_cfg = installer / "grub" / "grub.cfg"
+        shutil.copy(work / "grub.cfg", grub_cfg)
+        sh("chmod", "-R", "a+rX", tftp)
+        for name in ("user-data", "meta-data", "preseed.cfg"):
+            shutil.move(work / name, http / name)
+        for name in ("disk.sh", "late.sh"):
+            shutil.copy(ASSETS / "wyse" / name, http)
+        events.touch()
+
+        wyse_network_up(interface, undo)
+        wyse_start_dnsmasq(interface, pxe, undo)
+        serve = subprocess.Popen(
+            ["python3", "-I", ASSETS / "serve.py", WYSE_SERVER_IP, WYSE_HTTP_PORT]
+            + [http, events, grub_cfg, ASSETS / "wyse" / "installed.cfg"]
+        )
+        undo.callback(serve.terminate)
+
+        info(f"Ready on {interface}. Power on the Wyse cabled to it. If it boots its")
+        info("disk instead, power it on with F12 and pick the onboard NIC (UEFI IPv4).")
+        info("Waiting...")
+        ip = wyse_wait_event("preseed", 0, events, serve)
+        info(f"✓ Installer booted on {ip} --- installing Debian (10--20 minutes)")
+        if (ip := wyse_wait_event("installed", 3600, events, serve)) is None:
+            die(
+                "no install after an hour --- watch the Wyse's screen "
+                f"(dnsmasq log: {pxe / 'dnsmasq.log'})"
+            )
+        info("✓ Installed --- rebooting into first boot (cloud-init, Tailscale)")
+        if wyse_wait_event("phone-home", 2700, events, serve) is None:
+            die(
+                f"first boot didn't finish in 45 minutes --- ssh {user}@{ip} "
+                "and check 'cloud-init status --long'"
+            )
+        info("✓ First boot configured --- rebooting into the kiosk")
+        tailnet = wyse_verify(ip, values, ssh_key_file)
+
+    print()
+    info(f"✓ {hostname} is ready --- unplug it and deploy.")
+    print("Until it's on a real network it shows Chromium's error page and is off the")
+    print("tailnet: this machine has stopped routing for it.")
+    print("In its BIOS: AC Recovery to Power On, and the eMMC ahead of network boot.")
+    if values["tailscale_key"] and tailnet == "tailnet":
+        print(f"Then: tailscale ssh {user}@{hostname}")
+    elif values["tailscale_key"] and tailnet == "notailnet":
+        warn("It isn't on the tailnet (see above), so tailscale ssh won't reach it.")
+    elif values["tailscale_key"]:
+        warn(
+            "Its Tailscale join is unconfirmed (SSH didn't answer): check 'tailscale status'."
+        )
+    print("Change the URL later with: sudo kiosk-set-url <url>")
+
+
+# ---------------------------------------------------------------------------
+
+app = typer.Typer(
+    add_completion=False,
+    no_args_is_help=True,
+    pretty_exceptions_enable=False,
+    rich_markup_mode=None,
+    context_settings={"help_option_names": ["-h", "--help"]},
+)
+
+
+@app.command()
+def main(
+    target: Annotated[str, typer.Option(help="What to provision: pi or wyse")] = "",
+    url: Annotated[str, typer.Option(help="URL to display in kiosk mode")] = "",
+    hostname: Annotated[
+        str, typer.Option(help="Hostname (default: pi-kiosk / wyse-kiosk)")
+    ] = "",
+    username: Annotated[str, typer.Option(help="Admin account name")] = "kiosk",
+    password: Annotated[
+        str, typer.Option(help="Optional console password (default: locked)")
+    ] = "",
+    ssh_key: Annotated[
+        str, typer.Option(help="Required SSH public key; SSH is key-only")
+    ] = "",
+    wifi_ssid: Annotated[str, typer.Option(help="WiFi network name")] = "",
+    wifi_password: Annotated[str, typer.Option(help="WiFi password (WPA2-PSK)")] = "",
+    wifi_enterprise_user: Annotated[
+        str, typer.Option(help="Enterprise (802.1X) WiFi username")
+    ] = "",
+    wifi_enterprise_pass: Annotated[
+        str, typer.Option(help="Enterprise (802.1X) WiFi password")
+    ] = "",
+    wifi_ca_cert: Annotated[
+        str, typer.Option(help="Required PEM CA certificate for enterprise WiFi")
+    ] = "",
+    wifi_domain_suffix: Annotated[
+        str, typer.Option(help="Required RADIUS server DNS suffix for enterprise WiFi")
+    ] = "",
+    wifi_country: Annotated[str, typer.Option(help="WiFi regulatory country")] = "AU",
+    tailscale_authkey: Annotated[
+        str, typer.Option(help="Tailscale auth key for automatic join")
+    ] = "",
+    tailscale_tag: Annotated[
+        str,
+        typer.Option(
+            help="Mint a single-use key with these tags (tag[,tag]) via the OAuth client, instead of --tailscale-authkey"
+        ),
+    ] = "",
+    output_mode: Annotated[
+        str,
+        typer.Option(
+            help="Pin every output to this mode, e.g. 3840x2160@30Hz (default: the screen's preferred)"
+        ),
+    ] = "",
+    device: Annotated[
+        str, typer.Option(help="pi: SD card device (default: auto-detect)")
+    ] = "",
+    interface: Annotated[
+        str, typer.Option(help="wyse: NIC the Wyse is cabled to (required)")
+    ] = "",
+    test: Annotated[
+        bool,
+        typer.Option(
+            "--test", help="Generate config into a temp dir; don't flash or serve"
+        ),
+    ] = False,
+) -> None:
+    """Provision a Raspberry Pi (SD card) or Dell Wyse thin client (network
+    install) as a Chromium web kiosk.
+
+    \b
     kiosk --target pi --url https://panic.fly.dev/ --hostname panic-lobby \\
         --wifi-ssid MyNet --wifi-password secret \\
         --tailscale-authkey tskey-auth-... --ssh-key ~/.ssh/id_ed25519.pub
 
+    \b
     kiosk --target pi --url https://example.com/signage/ \\
         --hostname lobby-kiosk-1 --wifi-ssid Campus-Secure \\
-        --wifi-enterprise-user "\$RPI_SSID" --wifi-enterprise-pass "\$RPI_PASSWORD" \\
-        --wifi-ca-cert /path/to/institution-ca.pem --wifi-domain-suffix radius.example.edu \\
+        --wifi-enterprise-user "$RPI_SSID" --wifi-enterprise-pass "$RPI_PASSWORD" \\
+        --wifi-ca-cert /path/to/institution-ca.pem \\
+        --wifi-domain-suffix radius.example.edu \\
         --tailscale-tag tag:signage --ssh-key ~/.ssh/id_ed25519.pub
 
+    \b
     kiosk --target wyse --interface eno1 --url https://example.com/ \\
-        --hostname lobby-1 --tailscale-tag tag:signage --ssh-key ~/.ssh/id_ed25519.pub
-EOF
-    exit "${1:-1}"
-}
+        --hostname lobby-1 --tailscale-tag tag:signage \\
+        --ssh-key ~/.ssh/id_ed25519.pub
+    """
+    if not sys.platform.startswith("linux"):
+        die("Linux only (needs raw devices or a spare NIC)")
+    server = ""
+    if target == "pi":
+        hostname = hostname or "pi-kiosk"
+        if interface:
+            die("--interface is for --target wyse")
+    elif target == "wyse":
+        hostname = hostname or "wyse-kiosk"
+        if device:
+            die("--device is for --target pi")
+        if not test and not interface:
+            die("--target wyse needs --interface (the NIC the Wyse is cabled to)")
+        server = f"{WYSE_SERVER_IP}:{WYSE_HTTP_PORT}"
+    elif not target:
+        die("--target is required (pi or wyse)")
+    else:
+        die(f"unknown --target: {target} (pi or wyse)")
+    if not url:
+        die("--url is required")
+    if not re.match(r"https?://", url):
+        die(f"invalid URL: {url}")
+    if not re.fullmatch(r"([0-9]+x[0-9]+(@[0-9]+(\.[0-9]+)?Hz)?)?", output_mode):
+        die("--output-mode must look like 3840x2160 or 3840x2160@30Hz")
+    enterprise = bool(wifi_enterprise_user or wifi_enterprise_pass)
+    if wifi_ssid and enterprise:
+        if not (wifi_enterprise_user and wifi_enterprise_pass):
+            die(
+                "enterprise wifi needs both --wifi-enterprise-user and --wifi-enterprise-pass"
+            )
+        if not (wifi_ca_cert and wifi_domain_suffix):
+            die(
+                "enterprise wifi requires --wifi-ca-cert and --wifi-domain-suffix "
+                "from your network administrator"
+            )
+    elif wifi_ssid and not wifi_password:
+        die("--wifi-password required for WPA2-PSK")
+    key_file = Path(ssh_key)
+    if not ssh_key or not key_file.is_file():
+        die(
+            "--ssh-key must name an SSH public key file; password SSH login is disabled"
+        )
+    tags = [tag for tag in tailscale_tag.split(",") if tag]
+    if tags:
+        if tailscale_authkey:
+            die("pass --tailscale-tag or --tailscale-authkey, not both")
+        if not (
+            os.environ.get("TS_OAUTH_CLIENT_ID")
+            and os.environ.get("TS_OAUTH_CLIENT_SECRET")
+        ):
+            die(
+                "--tailscale-tag needs TS_OAUTH_CLIENT_ID and TS_OAUTH_CLIENT_SECRET in the environment"
+            )
+    need_tools("xz", "dd", "lsblk", "openssl", "ssh-keygen", "uv")
 
-check_required_tools() {
-    local missing=() cmd
-    for cmd in curl xz dd lsblk openssl mktemp sha256sum ssh-keygen uv; do
-        command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
-    done
-    ((${#missing[@]} == 0)) || die "missing required tools: ${missing[*]}"
-}
+    public_key = key_file.read_text().rstrip("\n")
+    if (
+        "\n" in public_key
+        or not public_key.startswith(("ssh-", "ecdsa-", "sk-"))
+        or said("ssh-keygen", "-l", "-f", key_file) is None
+    ):
+        die("--ssh-key must contain one valid SSH public key, not a private key")
+    if wifi_enterprise_user:
+        if not wifi_ssid:
+            die("enterprise wifi requires --wifi-ssid")
+        if not Path(wifi_ca_cert).is_file():
+            die(f"WiFi CA certificate not found: {wifi_ca_cert}")
+        if not re.fullmatch(rf"{DOMAIN}(\.{DOMAIN})+", wifi_domain_suffix):
+            die("--wifi-domain-suffix must be the RADIUS server's DNS domain")
+        if said("openssl", "x509", "-in", wifi_ca_cert, "-noout") is None:
+            die("--wifi-ca-cert must be a valid PEM CA certificate")
 
-# ---------------------------------------------------------------------------
-# SD card detection (ported from panic/rpi/pi-setup.sh). sd* devices must be
-# removable; mmcblk* readers are accepted regardless, because built-in SD
-# readers often report removable=0. Size-gated to 2--256GB either way, which
-# excludes system disks.
-find_sd_card() {
-    local devices=() device_info=() path name device removable size size_gb model
+    passwd_hash = "!"
+    if password:
+        hashed = subprocess.run(
+            ["openssl", "passwd", "-6", "-stdin"],
+            input=f"{password}\n",
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        passwd_hash = hashed.stdout.strip()
+    timezone = said("timedatectl", "show", "--property=Timezone", "--value") or "UTC"
 
-    for path in /sys/block/*; do
-        name="${path##*/}"
-        [[ "$name" =~ ^(sd[a-z]+|mmcblk[0-9]+)$ ]] || continue
-        device="/dev/$name"
-        removable=$(cat "$path/removable" 2>/dev/null || echo 0)
-        [[ "$name" == sd* && "$removable" != 1 ]] && continue
-        size=$(lsblk -b -d -n -o SIZE "$device" 2>/dev/null || echo 0)
-        size_gb=$((size / 1024 / 1024 / 1024))
-        ((size_gb >= 2 && size_gb <= 256)) || continue
-        model=$(lsblk -d -n -o MODEL "$device" 2>/dev/null | tr -s ' ' || echo Unknown)
-        devices+=("$device")
-        device_info+=("${size_gb}GB - ${model:-Unknown}")
-    done
+    info(f"kiosk ({target})")
+    print(f"  URL:       {url}")
+    print(f"  Hostname:  {hostname}")
+    print(f"  User:      {username}")
+    print(f"  Timezone:  {timezone}")
+    print(f"  Display:   {output_mode or 'preferred mode'}")
+    if wifi_ssid:
+        security = (
+            f"802.1X as {wifi_enterprise_user}" if wifi_enterprise_user else "WPA2-PSK"
+        )
+        print(f"  WiFi:      {wifi_ssid} ({security}, country {wifi_country})")
+    else:
+        print("  WiFi:      none (ethernet)")
+    if tags:
+        print(f"  Tailscale: minted key, {tailscale_tag}")
+    else:
+        print(f"  Tailscale: {'given key' if tailscale_authkey else 'no'}")
+    print(f"  SSH key:   {ssh_key}\n", flush=True)
 
-    ((${#devices[@]} > 0)) || die "no SD card found --- insert one and re-run (or pass --device)"
-
-    if ((${#devices[@]} == 1)); then
-        warn "Found SD card: ${devices[0]} (${device_info[0]})" >&2
-        echo "${devices[0]}"
-        return 0
-    fi
-
-    warn "Multiple candidate devices:" >&2
-    local i
-    for i in "${!devices[@]}"; do
-        echo "  $((i + 1))) ${devices[$i]} - ${device_info[$i]}" >&2
-    done
-    local selection
-    read -r -p "Select device (1-${#devices[@]}): " selection
-    if ! [[ "$selection" =~ ^[0-9]+$ ]] || ((selection < 1 || selection > ${#devices[@]})); then
-        die "invalid selection"
-    fi
-    echo "${devices[$((selection - 1))]}"
-}
-
-# ---------------------------------------------------------------------------
-# Image download. IMAGE_URL is Raspberry Pi's "latest" redirect; resolve it so
-# the cache is keyed by the real release filename and a new release triggers a
-# fresh download. Only the .xz is cached --- flashing decompresses on the fly.
-# The cached or downloaded image is checked against the SHA-256 Raspberry Pi
-# publishes beside it.
-fetch_image() {
-    local resolved filename sha
-    resolved=$(curl -fsSIL -o /dev/null -w '%{url_effective}' "$IMAGE_URL") ||
-        die "could not resolve image URL: $IMAGE_URL"
-    filename=$(basename "$resolved")
-    sha=$(curl -fsS "$resolved.sha256" | awk -v f="$filename" '$2 == f {print $1}')
-    [[ -n "$sha" ]] || die "could not read the image's SHA-256: $resolved.sha256"
-    mkdir -p "$CACHE_DIR"
-    fetch_verified "$resolved" "$CACHE_DIR/$filename" "$sha"
-    echo "$CACHE_DIR/$filename"
-}
-
-# An explicit --device skips find_sd_card's removable and size checks, so
-# refuse anything that isn't a whole disk or that this machine is running from.
-check_target_device() {
-    local device="$1" type in_use types
-    type=$(lsblk -d -n -o TYPE "$device" 2>/dev/null) || die "lsblk can't read $device"
-    [[ "$type" == disk ]] || die "$device is a $type, not a whole disk"
-    in_use=$(lsblk -n -o MOUNTPOINTS "$device" |
-        grep -E '^(/|/boot(/.*)?|/home|/usr|/var|\[SWAP\])$' | paste -sd ' ' || true)
-    [[ -z "$in_use" ]] || die "$device holds this machine's $in_use --- refusing to erase it"
-    # Not a pipe into grep -q: under pipefail its early exit can fail the
-    # pipeline, which would read as "none found".
-    types=$(lsblk -n -o TYPE "$device")
-    ! grep -qE '^(lvm|crypt|raid[0-9]*|md)$' <<<"$types" ||
-        die "$device holds LVM, encrypted or RAID volumes --- refusing to erase it"
-}
-
-flash_image() {
-    local image="$1" device="$2" part
-
-    # Unmount anything auto-mounted from a previous life of this card.
-    for part in "$device"?*; do
-        [[ -b "$part" ]] || continue
-        sudo umount "$part" 2>/dev/null || true
-    done
-
-    warn "Flashing $(basename "$image") -> $device (this takes a few minutes)..."
-    xz -dc "$image" | sudo dd of="$device" bs=4M status=progress conv=fsync
-    sudo partprobe "$device" 2>/dev/null || true
-    sleep 2
-    info "✓ Image written"
-}
-
-boot_partition() {
-    local device="$1"
-    if [[ "$device" == *[0-9] ]]; then
-        echo "${device}p1"
-    else
-        echo "${device}1"
-    fi
-}
-
-# ---------------------------------------------------------------------------
-# Tailscale API via the OAuth client. Secrets go to curl on stdin or through
-# process substitution, so they never appear in the process list.
-readonly TS_API="https://api.tailscale.com/api/v2"
-
-ts_token() {
-    printf 'client_id=%s&client_secret=%s' "$TS_OAUTH_CLIENT_ID" "$TS_OAUTH_CLIENT_SECRET" |
-        curl -fsS -d @- "$TS_API/oauth/token" | jq -er .access_token
-}
-
-ts_api() {
-    local token="$1"
-    shift
-    curl -fsS -H @<(printf 'Authorization: Bearer %s\n' "$token") "$@"
-}
-
-# Single-use, preauthorized, tagged; a week to get the card into the Pi.
-ts_mint_authkey() {
-    local token="$1" tags="$2" hostname="$3" body
-    body=$(jq -nc --arg tags "$tags" --arg desc "kiosk $hostname" '{
-        capabilities: {devices: {create: {
-            reusable: false, ephemeral: false, preauthorized: true,
-            tags: ($tags | split(","))}}},
-        expirySeconds: 604800, description: $desc}')
-    ts_api "$token" -H 'Content-Type: application/json' -d "$body" \
-        "$TS_API/tailnet/-/keys" | jq -er .key
-}
-
-# The card's previous incarnation would otherwise keep the name, and the new
-# node would join as <hostname>-1. Only nodes carrying one of the card's tags
-# are touched, so a same-named personal machine is safe.
-ts_remove_stale_nodes() {
-    local token="$1" tags="$2" hostname="$3" id name
-    while IFS=$'\t' read -r id name; do
-        warn "Removing previous tailnet node $name"
-        ts_api "$token" -X DELETE "$TS_API/device/$id" >/dev/null
-    done < <(ts_api "$token" "$TS_API/tailnet/-/devices" |
-        jq -r --arg h "$hostname" --arg tags "$tags" '
-            ($tags | split(",")) as $want
-            | .devices[]
-            | select((.name | split(".")[0]) == $h)
-            | select((.tags // []) | any(. as $t | $want | index($t)))
-            | [.id, .name] | @tsv')
-}
-
-# ---------------------------------------------------------------------------
-# Serialize configuration through Python; NUL-delimited stdin keeps values out
-# of executable source and preserves quotes, newlines and shell metacharacters.
-generate_config() {
-    printf '%s\0' "$target" "$server" "$hostname" "$username" "$passwd_hash" "$lock_passwd" \
-        "$timezone" "$ssh_public_key" "$url" "$wifi_ssid" "$wifi_password" \
-        "$wifi_enterprise_user" "$wifi_enterprise_pass" "$wifi_country" \
-        "$wifi_ca_cert" "$wifi_domain_suffix" "$tailscale_authkey" "$output_mode" |
-        uv run --locked --script "$(dirname "$0")/../lib/kiosk/render.py" "$1"
-}
-
-# ---------------------------------------------------------------------------
-# The two targets. Both run inside main and read its locals (bash scoping is
-# dynamic), so each sees the validated configuration without a parameter list.
-
-provision_pi() {
-    [[ -n "$device" ]] || device=$(find_sd_card)
-    [[ -b "$device" ]] || die "not a block device: $device"
-    check_target_device "$device"
-
-    warn "WARNING: this will ERASE all data on $device"
-    lsblk -d -o NAME,SIZE,MODEL "$device"
-    local confirm
-    read -r -p "Continue? (yes/no): " confirm
-    [[ "$confirm" == yes ]] || {
-        echo "Aborted."
-        exit 0
+    # What lib/kiosk/render.py renders from: its FIELDS.
+    values = {
+        "target": target,
+        "server": server,
+        "hostname": hostname,
+        "username": username,
+        "passwd_hash": passwd_hash,
+        "lock_passwd": "false" if password else "true",
+        "timezone": timezone,
+        "ssh_key": public_key,
+        "url": url,
+        "wifi_ssid": wifi_ssid,
+        "wifi_password": wifi_password,
+        "wifi_user": wifi_enterprise_user,
+        "wifi_pass": wifi_enterprise_pass,
+        "wifi_country": wifi_country,
+        "wifi_ca": wifi_ca_cert,
+        "wifi_domain": wifi_domain_suffix,
+        "tailscale_key": tailscale_authkey,
+        "output_mode": output_mode,
     }
+    work = Path(tempfile.mkdtemp(prefix="kiosk-"))
+    if test:
+        if tags:
+            values["tailscale_key"] = "tskey-auth-TEST-PLACEHOLDER"
+        generate_config(values, work)
+        warn(f"TEST MODE: config generated in {work} (not flashing)")
+        sh("ls", "-l", work)
+        return
 
-    # Mint before erasing anything, so an API failure leaves the card as it was.
-    mint_tailscale_key
-    generate_config "$work"
+    # work ends up holding the wifi and Tailscale secrets, so remove it however
+    # the run ends; SIGTERM unwinds like Ctrl-C, so the wyse target's changes
+    # to this machine are undone too.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(130))
+    try:
+        if target == "pi":
+            provision_pi(values, tags, device, work)
+        else:
+            provision_wyse(values, tags, interface, key_file, work)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
-    local image
-    image=$(fetch_image)
-    flash_image "$image" "$device"
 
-    # --- drop cloud-init config on the boot partition ---------------------
-    local part mnt
-    part=$(boot_partition "$device")
-    mnt=$(mktemp -d -t kiosk-boot-XXXXX)
-    # shellcheck disable=SC2064  # expand the locals now
-    trap "sudo umount '$mnt' 2>/dev/null; rmdir '$mnt' 2>/dev/null; rm -rf '$work'" EXIT
-    sudo mount "$part" "$mnt"
-    sudo cp "$work/user-data" "$mnt/user-data"
-    [[ -f "$work/network-config" ]] && sudo cp "$work/network-config" "$mnt/network-config"
-    sudo cp "$work/kiosk-url.txt" "$mnt/kiosk-url.txt"
-    sudo umount "$mnt"
-    rmdir "$mnt"
-    rm -rf "$work"
-    sync
-
-    [[ -z "$ts_bearer" ]] || ts_remove_stale_nodes "$ts_bearer" "$tailscale_tag" "$hostname"
-
-    info "✓ SD card ready --- eject it and boot the Pi."
-    echo
-    echo "First boot takes a few minutes (cloud-init + Tailscale install)."
-    if [[ -n "$tailscale_authkey" ]]; then
-        echo "It joins Tailscale on first boot, which can't be checked from here: once"
-        echo "$hostname shows in 'tailscale status', reach it with: tailscale ssh $username@$hostname"
-    fi
-    echo "Change the URL later with: sudo kiosk-set-url <url>  (or edit kiosk-url.txt on the card)"
-}
-
-# shellcheck source=lib/kiosk/wyse/provision.sh
-source "$(dirname "$0")/../lib/kiosk/wyse/provision.sh"
-
-mint_tailscale_key() {
-    [[ -n "$tailscale_tag" ]] || return 0
-    ts_bearer=$(ts_token) || die "Tailscale OAuth token request failed"
-    tailscale_authkey=$(ts_mint_authkey "$ts_bearer" "$tailscale_tag" "$hostname") ||
-        die "Tailscale auth key mint failed (does the OAuth client own $tailscale_tag?)"
-    info "✓ Minted single-use Tailscale auth key"
-}
-
-main() {
-    local target="" server="" interface=""
-    local url="" hostname="" username="kiosk" password=""
-    local wifi_ssid="" wifi_password="" wifi_enterprise_user="" wifi_enterprise_pass=""
-    local wifi_ca_cert="" wifi_domain_suffix=""
-    local wifi_country="AU" tailscale_authkey="" tailscale_tag="" ssh_key_file="" device="" test_mode=false
-    local output_mode=""
-
-    (($# > 0)) || usage 0
-    while (($# > 0)); do
-        case "$1" in
-        --url)
-            url="$2"
-            shift 2
-            ;;
-        --hostname)
-            hostname="$2"
-            shift 2
-            ;;
-        --username)
-            username="$2"
-            shift 2
-            ;;
-        --password)
-            password="$2"
-            shift 2
-            ;;
-        --ssh-key)
-            ssh_key_file="$2"
-            shift 2
-            ;;
-        --wifi-ssid)
-            wifi_ssid="$2"
-            shift 2
-            ;;
-        --wifi-password)
-            wifi_password="$2"
-            shift 2
-            ;;
-        --wifi-enterprise-user)
-            wifi_enterprise_user="$2"
-            shift 2
-            ;;
-        --wifi-enterprise-pass)
-            wifi_enterprise_pass="$2"
-            shift 2
-            ;;
-        --wifi-ca-cert)
-            wifi_ca_cert="$2"
-            shift 2
-            ;;
-        --wifi-domain-suffix)
-            wifi_domain_suffix="$2"
-            shift 2
-            ;;
-        --wifi-country)
-            wifi_country="$2"
-            shift 2
-            ;;
-        --tailscale-authkey)
-            tailscale_authkey="$2"
-            shift 2
-            ;;
-        --tailscale-tag)
-            tailscale_tag="$2"
-            shift 2
-            ;;
-        --output-mode)
-            output_mode="$2"
-            shift 2
-            ;;
-        --target)
-            target="$2"
-            shift 2
-            ;;
-        --device)
-            device="$2"
-            shift 2
-            ;;
-        --interface)
-            interface="$2"
-            shift 2
-            ;;
-        --test)
-            test_mode=true
-            shift
-            ;;
-        -h | --help) usage 0 ;;
-        *) die "unknown option: $1 (see --help)" ;;
-        esac
-    done
-
-    # --- validation ------------------------------------------------------
-    [[ "$OSTYPE" == linux-gnu* ]] || die "Linux only (needs raw devices or a spare NIC)"
-    case "$target" in
-    pi)
-        hostname="${hostname:-pi-kiosk}"
-        [[ -z "$interface" ]] || die "--interface is for --target wyse"
-        ;;
-    wyse)
-        hostname="${hostname:-wyse-kiosk}"
-        [[ -z "$device" ]] || die "--device is for --target pi"
-        [[ "$test_mode" == true || -n "$interface" ]] ||
-            die "--target wyse needs --interface (the NIC the Wyse is cabled to)"
-        server="$WYSE_SERVER_IP:$WYSE_HTTP_PORT"
-        ;;
-    "") die "--target is required (pi or wyse)" ;;
-    *) die "unknown --target: $target (pi or wyse)" ;;
-    esac
-    [[ -n "$url" ]] || die "--url is required"
-    [[ "$url" =~ ^https?:// ]] || die "invalid URL: $url"
-    [[ -z "$output_mode" || "$output_mode" =~ ^[0-9]+x[0-9]+(@[0-9]+(\.[0-9]+)?Hz)?$ ]] ||
-        die "--output-mode must look like 3840x2160 or 3840x2160@30Hz"
-    if [[ -n "$wifi_ssid" ]]; then
-        if [[ -n "$wifi_enterprise_user" || -n "$wifi_enterprise_pass" ]]; then
-            [[ -n "$wifi_enterprise_user" && -n "$wifi_enterprise_pass" ]] ||
-                die "enterprise wifi needs both --wifi-enterprise-user and --wifi-enterprise-pass"
-            [[ -n "$wifi_ca_cert" && -n "$wifi_domain_suffix" ]] ||
-                die "enterprise wifi requires --wifi-ca-cert and --wifi-domain-suffix from your network administrator"
-        else
-            [[ -n "$wifi_password" ]] || die "--wifi-password required for WPA2-PSK"
-        fi
-    fi
-    [[ -n "$ssh_key_file" && -f "$ssh_key_file" ]] ||
-        die "--ssh-key must name an SSH public key file; password SSH login is disabled"
-    if [[ -n "$tailscale_tag" ]]; then
-        [[ -z "$tailscale_authkey" ]] || die "pass --tailscale-tag or --tailscale-authkey, not both"
-        [[ -n "${TS_OAUTH_CLIENT_ID:-}" && -n "${TS_OAUTH_CLIENT_SECRET:-}" ]] ||
-            die "--tailscale-tag needs TS_OAUTH_CLIENT_ID and TS_OAUTH_CLIENT_SECRET in the environment"
-        command -v jq >/dev/null 2>&1 || die "--tailscale-tag needs jq"
-    fi
-    check_required_tools
-
-    local ssh_public_key
-    ssh_public_key=$(cat "$ssh_key_file")
-    if [[ "$ssh_public_key" == *$'\n'* || ! "$ssh_public_key" =~ ^(ssh-|ecdsa-|sk-) ]] ||
-        ! ssh-keygen -l -f "$ssh_key_file" >/dev/null 2>&1; then
-        die "--ssh-key must contain one valid SSH public key, not a private key"
-    fi
-    if [[ -n "$wifi_enterprise_user" ]]; then
-        [[ -n "$wifi_ssid" ]] || die "enterprise wifi requires --wifi-ssid"
-        [[ -f "$wifi_ca_cert" ]] || die "WiFi CA certificate not found: $wifi_ca_cert"
-        [[ "$wifi_domain_suffix" =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)+$ ]] ||
-            die "--wifi-domain-suffix must be the RADIUS server's DNS domain"
-        openssl x509 -in "$wifi_ca_cert" -noout >/dev/null 2>&1 ||
-            die "--wifi-ca-cert must be a valid PEM CA certificate"
-    fi
-
-    local passwd_hash="!" lock_passwd=true timezone
-    if [[ -n "$password" ]]; then
-        passwd_hash=$(printf '%s\n' "$password" | openssl passwd -6 -stdin)
-        lock_passwd=false
-    fi
-    timezone=$(timedatectl show --property=Timezone --value 2>/dev/null || echo UTC)
-
-    # --- show config -----------------------------------------------------
-    info "kiosk ($target)"
-    echo "  URL:       $url"
-    echo "  Hostname:  $hostname"
-    echo "  User:      $username"
-    echo "  Timezone:  $timezone"
-    echo "  Display:   ${output_mode:-preferred mode}"
-    if [[ -n "$wifi_ssid" ]]; then
-        echo "  WiFi:      $wifi_ssid ($([[ -n "$wifi_enterprise_user" ]] && echo "802.1X as $wifi_enterprise_user" || echo WPA2-PSK), country $wifi_country)"
-    else
-        echo "  WiFi:      none (ethernet)"
-    fi
-    if [[ -n "$tailscale_tag" ]]; then
-        echo "  Tailscale: minted key, $tailscale_tag"
-    else
-        echo "  Tailscale: $([[ -n "$tailscale_authkey" ]] && echo "given key" || echo no)"
-    fi
-    echo "  SSH key:   ${ssh_key_file:-none}"
-    echo
-
-    local work
-    work=$(mktemp -d -t kiosk-XXXXX)
-    # $work ends up holding the wifi and Tailscale secrets, so remove it however
-    # the run ends. The wyse target replaces this trap with wyse_teardown, which
-    # removes it too.
-    # shellcheck disable=SC2064  # expand $work now: it's main's local
-    trap "rm -rf '$work'" EXIT
-
-    if [[ "$test_mode" == true ]]; then
-        trap - EXIT
-        [[ -z "$tailscale_tag" ]] || tailscale_authkey="tskey-auth-TEST-PLACEHOLDER"
-        generate_config "$work"
-        warn "TEST MODE: config generated in $work (not flashing)"
-        ls -l "$work"
-        exit 0
-    fi
-
-    local ts_bearer=""
-    case "$target" in
-    pi) provision_pi ;;
-    wyse) provision_wyse ;;
-    esac
-}
-
-main "$@"
+if __name__ == "__main__":
+    app()

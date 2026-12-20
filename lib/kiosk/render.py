@@ -5,7 +5,7 @@
 # ///
 """Render cloud-init data; executable assets never contain substituted values.
 
-bin/kiosk supplies the ordered fields below as NUL-delimited UTF-8 on stdin.
+bin/kiosk supplies the fields below as a JSON object of strings on stdin.
 NetworkManager keyfiles use GLib string escaping, not shell or YAML quoting.
 
 Both targets get the same kiosk session. The pi target configures stock
@@ -17,6 +17,7 @@ bin/kiosk knows first boot finished.
 from __future__ import annotations
 
 import base64
+import json
 import re
 import secrets
 import sys
@@ -351,7 +352,7 @@ def render(values: dict[str, str], output: Path) -> None:
 
 
 if __name__ == "__main__":
-    fields = sys.stdin.buffer.read().decode().split("\0")
-    if fields.pop() != "":
-        raise SystemExit("expected NUL-terminated configuration")
-    render(dict(zip(FIELDS, fields, strict=True)), Path(sys.argv[1]))
+    values = json.load(sys.stdin)
+    if sorted(values) != sorted(FIELDS):
+        raise SystemExit("expected exactly the fields in FIELDS")
+    render(values, Path(sys.argv[1]))

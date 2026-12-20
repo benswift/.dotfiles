@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["pytest", "pytest-xdist", "pyyaml"]
+# dependencies = ["pytest", "pytest-xdist", "pyyaml", "httpx", "typer"]
 # ///
 """Check generated kiosk security settings without flashing or network access."""
 
@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import ast
 import base64
+import hashlib
+import http.server
 import importlib.util
 import json
 import os
@@ -20,16 +22,20 @@ import sys
 import threading
 import time
 import urllib.request
+from functools import partial
+from importlib.machinery import SourceFileLoader
 from pathlib import Path
+from types import ModuleType
 
+import httpx
 import pytest
 import yaml
 
 SCRIPT = Path(__file__).resolve().parents[1] / "bin" / "kiosk"
 
-# pi-kiosk refuses to run off Linux (it flashes raw devices), even in --test.
+# kiosk runs only on Linux (it flashes raw devices), even in --test.
 pytestmark = pytest.mark.skipif(
-    not sys.platform.startswith("linux"), reason="pi-kiosk is Linux only"
+    not sys.platform.startswith("linux"), reason="kiosk is Linux only"
 )
 
 
@@ -48,7 +54,6 @@ def generate(
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
-            "bash",
             str(SCRIPT),
             "--test",
             "--target",
@@ -469,7 +474,6 @@ def test_explicit_device_refuses_this_machines_disk(
         pytest.skip("/ isn't on a block device here")
     result = subprocess.run(
         [
-            "bash",
             str(SCRIPT),
             "--target",
             "pi",
@@ -489,6 +493,118 @@ def test_explicit_device_refuses_this_machines_disk(
     assert result.returncode != 0
     assert "refusing to erase it" in result.stderr
     assert "ERASE" not in result.stdout
+
+
+def load_kiosk() -> ModuleType:
+    loader = SourceFileLoader("kiosk", str(SCRIPT))
+    spec = importlib.util.spec_from_loader("kiosk", loader)
+    assert spec is not None
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+def tailscale(handler) -> httpx.Client:
+    """A client whose every request the handler answers, in place of the API."""
+    return httpx.Client(
+        base_url="https://api.invalid/api/v2", transport=httpx.MockTransport(handler)
+    )
+
+
+def test_minted_tailscale_key_is_single_use_and_tagged() -> None:
+    asked: list[httpx.Request] = []
+
+    def api(request: httpx.Request) -> httpx.Response:
+        asked.append(request)
+        return httpx.Response(200, json={"key": "tskey-auth-minted"})
+
+    key = load_kiosk().ts_mint_authkey(
+        tailscale(api), ["tag:signage", "tag:lobby"], "lobby-1"
+    )
+    assert key == "tskey-auth-minted"
+    [request] = asked
+    assert (request.method, request.url.path) == ("POST", "/api/v2/tailnet/-/keys")
+    body = json.loads(request.content)
+    assert body["capabilities"]["devices"]["create"] == {
+        "reusable": False,
+        "ephemeral": False,
+        "preauthorized": True,
+        "tags": ["tag:signage", "tag:lobby"],
+    }
+    assert body["expirySeconds"] == 7 * 24 * 3600
+    assert body["description"] == "kiosk lobby-1"
+
+
+def test_only_same_named_nodes_with_the_kiosks_tags_are_removed() -> None:
+    devices = [
+        {"id": "1", "name": "lobby-1.tail.ts.net", "tags": ["tag:signage"]},
+        {"id": "2", "name": "lobby-1.tail.ts.net"},  # a personal machine
+        {"id": "3", "name": "lobby-1.tail.ts.net", "tags": ["tag:other"]},
+        {"id": "4", "name": "lobby-10.tail.ts.net", "tags": ["tag:signage"]},
+        {"id": "5", "name": "lobby-1", "tags": ["tag:other", "tag:lobby"]},
+    ]
+    deleted: list[str] = []
+
+    def api(request: httpx.Request) -> httpx.Response:
+        if request.method == "DELETE":
+            deleted.append(request.url.path)
+            return httpx.Response(200)
+        assert request.url.path == "/api/v2/tailnet/-/devices"
+        return httpx.Response(200, json={"devices": devices})
+
+    load_kiosk().ts_remove_stale_nodes(
+        tailscale(api), ["tag:signage", "tag:lobby"], "lobby-1"
+    )
+    assert deleted == ["/api/v2/device/1", "/api/v2/device/5"]
+
+
+@pytest.fixture
+def downloads(tmp_path: Path):
+    """An HTTP server for a directory, as (the directory, its URL)."""
+    root = tmp_path / "published"
+    root.mkdir()
+    handler = partial(http.server.SimpleHTTPRequestHandler, directory=str(root))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield root, f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+    server.server_close()
+
+
+def test_a_download_is_kept_only_when_its_checksum_matches(
+    tmp_path: Path, downloads: tuple[Path, str]
+) -> None:
+    kiosk = load_kiosk()
+    root, base = downloads
+    (root / "image.xz").write_bytes(b"an image")
+    sha = hashlib.sha256(b"an image").hexdigest()
+    (root / "image.xz.sha256").write_text(f"0000  other.xz\n{sha}  image.xz\n")
+    assert kiosk.published_sha(f"{base}/image.xz.sha256", "image.xz") == sha
+    assert kiosk.published_sha(f"{base}/image.xz.sha256", "missing.xz") is None
+
+    dest = tmp_path / "cache" / "image.xz"
+    assert kiosk.fetch_verified(f"{base}/image.xz", dest, sha) == dest
+    assert dest.read_bytes() == b"an image"
+    # A verified copy is used as it is: nothing is fetched again.
+    (root / "image.xz").unlink()
+    kiosk.fetch_verified(f"{base}/image.xz", dest, sha)
+
+    # A copy that no longer matches is fetched afresh, and a download that
+    # doesn't match is never left in place.
+    (root / "image.xz").write_bytes(b"tampered")
+    dest.write_bytes(b"corrupt")
+    with pytest.raises(SystemExit):
+        kiosk.fetch_verified(f"{base}/image.xz", dest, sha)
+    assert dest.read_bytes() == b"corrupt"
+    assert not dest.with_name("image.xz.partial").exists()
+
+
+@pytest.mark.parametrize(
+    ("device", "partition"),
+    [("/dev/sdb", "/dev/sdb1"), ("/dev/mmcblk0", "/dev/mmcblk0p1")],
+)
+def test_boot_partition_follows_the_device_naming(device: str, partition: str) -> None:
+    assert load_kiosk().boot_partition(device) == partition
 
 
 def test_serve_boots_the_disk_before_the_installer_reboots(tmp_path: Path) -> None:
