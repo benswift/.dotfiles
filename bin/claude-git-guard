@@ -1,233 +1,267 @@
-#!/usr/bin/env bash
-# claude-git-guard --- Claude Code PreToolUse hook (Bash): block the git
-# commands that ~/.claude/CLAUDE.md forbids, so the rule holds even when the
-# instruction is missed.
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
 #
-#   git push --force / -f / +refspec / --mirror     use --force-with-lease
-#   git add -A / -u / --all / --update              stage files by name
-#   git add <whole tree>, git commit <whole tree>   stage files by name
-#   git commit -a / --all                           stage files by name
-#
-# A whole-tree pathspec is one made only of `.`, `/` and `*` (`.`, `..`, `./*`,
-# `**`), with or without the top-of-repo magic (`:/`, `:(top)`). `git stage` is
-# read as `git add`.
-#
-# Permission deny rules can't express these: a rule matches a flag at one
-# position in the command, so it misses the flag elsewhere, inside a cluster
-# (`-fu`), or behind a wrapper or `bash -c`. Exit 2 blocks the call and hands
-# the message back to the agent; anything else lets it through.
-#
-# The perl program tokenises the command (quotes and backslashes honoured;
-# ; & | ( ) backticks and newlines end a segment), then for each segment skips
-# shell keywords, VAR=val assignments and the wrappers in %WRAPPER to find the
-# command. `git` is read as: global options, the subcommand, then its flag
-# clusters. `bash -c STRING`, `sh -c` and `eval` recurse into the string. This
-# is not a full shell parser: variable expansion and heredocs are not followed.
-#
-# The guard fails closed: without jq or perl it exits 2, since it cannot
-# inspect the command.
-set -euo pipefail
+# [tool.uv]
+# exclude-newer = "7 days"
+# ///
+"""claude-git-guard: Claude Code PreToolUse hook (Bash) that blocks the git
+commands ~/.claude/CLAUDE.md forbids, so the rule holds even when the
+instruction is missed.
 
-for tool in jq perl; do
-    if ! command -v "$tool" >/dev/null 2>&1; then
-        echo "Blocked by claude-git-guard --- it needs $tool on PATH to inspect commands, and $tool was not found" >&2
-        exit 2
-    fi
-done
+    git push --force / -f / +refspec / --mirror     use --force-with-lease
+    git add -A / -u / --all / --update              stage files by name
+    git add <whole tree>, git commit <whole tree>   stage files by name
+    git commit -a / --all                           stage files by name
 
-cmd="$(jq -r '.tool_input.command // empty')"
-[[ -n "$cmd" ]] || exit 0
+A whole-tree pathspec is one made only of `.`, `/` and `*` (`.`, `..`, `./*`,
+`**`), with or without the top-of-repo magic (`:/`, `:(top)`). `git stage` is
+read as `git add`.
 
-prog="$(
-    cat <<'PERL'
-use strict;
-use warnings;
+Permission deny rules can't express these: a rule matches a flag at one
+position in the command, so it misses the flag elsewhere, inside a cluster
+(`-fu`), or behind a wrapper or `bash -c`. Exit 2 blocks the call and hands
+the message back to the agent; exit 0 lets it through.
 
-my %GLOBAL_VALUE = map { $_ => 1 }
-    qw(-C -c --git-dir --work-tree --namespace --super-prefix --config-env);
-my %COMMIT_LONG_VALUE = map { $_ => 1 }
-    qw(--message --file --author --date --template --reuse-message --reedit-message
-       --fixup --squash --cleanup --trailer --pathspec-from-file);
-my %SKIP = map { $_ => 1 } qw({ } ! if then else elif do while until);
+The command is tokenised (quotes and backslashes honoured; ; & | ( ) backticks
+and newlines end a segment), then each segment has its shell keywords, VAR=val
+assignments and the wrappers in WRAPPERS skipped to find the command. `git` is
+read as: global options, the subcommand, then its flag clusters. `bash -c
+STRING`, `sh -c` and `eval` recurse into the string. This is not a full shell
+parser: variable expansion and heredocs are not followed.
+
+The guard fails closed: a payload it cannot read exits 2, and the hook's
+command in claude/settings.json turns any other failure (no uv, say) into 2.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+
+GLOBAL_VALUE = frozenset(
+    {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix"}
+    | {"--config-env"}
+)
+COMMIT_LONG_VALUE = frozenset(
+    {"--message", "--file", "--author", "--date", "--template", "--reuse-message"}
+    | {"--reedit-message", "--fixup", "--squash", "--cleanup", "--trailer"}
+    | {"--pathspec-from-file"}
+)
+KEYWORDS = frozenset(
+    {"{", "}", "!", "if", "then", "else", "elif", "do", "while", "until"}
+)
 # Commands that run the command after them, each with the letters of its
 # options that take a separate value.
-my %WRAPPER = (
-    env => 'uC', sudo => 'ughpCDrtUT', nice => 'n', timeout => 'sk',
-    stdbuf => 'ioe', exec => 'a', time => '', command => '', builtin => '',
-    nohup => '', setsid => '', noglob => '',
-);
-
-sub segments {
-    my ($s) = @_;
-    my (@segs, @tok);
-    my ($w, $have) = ('', 0);
-    my $flush = sub {
-        push @tok, $w if $have;
-        ($w, $have) = ('', 0);
-    };
-    my $end = sub {
-        $flush->();
-        push @segs, [@tok] if @tok;
-        @tok = ();
-    };
-    my @c = split //, $s;
-    for (my $i = 0; $i < @c; $i++) {
-        my $ch = $c[$i];
-        if ($ch eq "'") {
-            $have = 1;
-            $i++;
-            $w .= $c[$i++] while $i < @c && $c[$i] ne "'";
-        } elsif ($ch eq '"') {
-            $have = 1;
-            $i++;
-            while ($i < @c && $c[$i] ne '"') {
-                $i++ if $c[$i] eq '\\' && $i + 1 < @c;
-                $w .= $c[$i++];
-            }
-        } elsif ($ch eq '\\') {
-            next if $i + 1 >= @c;
-            $i++;
-            next if $c[$i] eq "\n";
-            $have = 1;
-            $w .= $c[$i];
-        } elsif ($ch eq ' ' || $ch eq "\t") {
-            $flush->();
-        } elsif ($ch eq '#' && !$have) {
-            $i++ while $i + 1 < @c && $c[$i + 1] ne "\n";
-        } elsif ($ch =~ /^[;&|\n()`]$/) {
-            $end->();
-        } else {
-            $have = 1;
-            $w .= $ch;
-        }
-    }
-    $end->();
-    return @segs;
+WRAPPERS = {
+    "env": "uC",
+    "sudo": "ughpCDrtUT",
+    "nice": "n",
+    "timeout": "sk",
+    "stdbuf": "ioe",
+    "exec": "a",
+    "time": "",
+    "command": "",
+    "builtin": "",
+    "nohup": "",
+    "setsid": "",
+    "noglob": "",
 }
+SHELL = re.compile(r"(?:ba|z|da|k)?sh")
+SEPARATORS = frozenset(";&|\n()`")
 
-sub check_push {
-    my @a = @_;
-    for my $x (@a) {
-        return "force push: use --force-with-lease, never a bare --force or +refspec"
-            if $x eq '--force' || $x eq '--mirror'
-            || $x =~ /^-[a-zA-Z]*f/ || $x =~ /^\+/;
-    }
-    return;
-}
+FORCE_PUSH = "force push: use --force-with-lease, never a bare --force or +refspec"
+ADD_ALL = "bulk staging: stage specific files by name, not git add -A / -u / --all"
+ADD_TREE = "bulk staging: stage specific files by name, not a whole tree (. .. :/ *)"
+COMMIT_ALL = (
+    "bulk staging: git commit -a stages every tracked change; "
+    "stage specific files by name"
+)
+COMMIT_TREE = (
+    "bulk staging: git commit with a whole-tree pathspec (. .. :/ *) commits "
+    "every tracked change under it; stage specific files by name"
+)
 
-sub whole_tree {
-    my ($p) = @_;
-    my $top = $p =~ s{^:(?:/|\(top\))}{};
-    return $p =~ m{^[./*]+$} || ($top && $p eq '');
-}
 
-sub check_add {
-    my @a = @_;
-    my $paths = 0;
-    for my $x (@a) {
-        if (!$paths && $x eq '--') { $paths = 1; next }
-        if (!$paths && $x =~ /^-/) {
-            return "bulk staging: stage specific files by name, not git add -A / -u / --all"
-                if $x eq '--all' || $x eq '--update' || $x =~ /^-[a-zA-Z]*[Au]/;
-            next;
-        }
-        return "bulk staging: stage specific files by name, not a whole tree (. .. :/ *)"
-            if whole_tree($x);
-    }
-    return;
-}
+def segments(command: str) -> list[list[str]]:
+    """The command's words, grouped into the simple commands it is made of."""
+    done: list[list[str]] = []
+    words: list[str] = []
+    word: str | None = None
 
-sub check_commit {
-    my @a = @_;
-    my $msg = "bulk staging: git commit -a stages every tracked change; stage specific files by name";
-    my $tree = "bulk staging: git commit with a whole-tree pathspec (. .. :/ *) commits every tracked change under it; stage specific files by name";
-    my $paths = 0;
-    while (@a) {
-        my $x = shift @a;
-        if (!$paths && $x eq '--') { $paths = 1; next }
-        if ($paths || $x !~ /^-/) {
-            return $tree if whole_tree($x);
-            next;
-        }
-        return $msg if $x eq '--all';
-        if ($x =~ /^--/) {
-            shift @a if $COMMIT_LONG_VALUE{$x};
-            next;
-        }
-        my @f = split //, substr($x, 1);
-        for my $j (0 .. $#f) {
-            return $msg if $f[$j] eq 'a';
-            if ($f[$j] =~ /^[mFCct]$/) {
-                shift @a if $j == $#f;
-                last;
-            }
-            last if $f[$j] eq 'S';
-        }
-    }
-    return;
-}
+    def flush() -> None:
+        nonlocal word
+        if word is not None:
+            words.append(word)
+        word = None
 
-sub check_git {
-    my @a = @_;
-    while (@a && $a[0] =~ /^-/) {
-        my $o = shift @a;
-        shift @a if $GLOBAL_VALUE{$o};
-    }
-    return unless @a;
-    my $sub = shift @a;
-    return check_push(@a)   if $sub eq 'push';
-    return check_add(@a)    if $sub eq 'add' || $sub eq 'stage';
-    return check_commit(@a) if $sub eq 'commit';
-    return;
-}
+    def end() -> None:
+        nonlocal words
+        flush()
+        if words:
+            done.append(words)
+        words = []
 
-sub check_segment {
-    my @t = @{ $_[0] };
-    while (@t) {
-        my $t = $t[0];
-        if ($SKIP{$t} || $t =~ /^\w+=/) { shift @t; next }
-        (my $b = $t) =~ s{.*/}{};
-        if (defined(my $valued = $WRAPPER{$b})) {
-            shift @t;
-            while (@t && $t[0] =~ /^-/) {
-                my $o = shift @t;
-                last if $o eq '--';
-                shift @t if length($o) == 2 && index($valued, substr($o, 1)) >= 0;
-            }
-            shift @t if $b eq 'timeout';    # its duration
-            next;
-        }
-        return check_git(@t[1 .. $#t]) if $b eq 'git';
-        return scan(join ' ', @t[1 .. $#t]) if $b eq 'eval';
-        if ($b =~ /^(?:ba|z|da|k)?sh$/) {
-            shift @t;
-            while (@t) {
-                my $o = shift @t;
-                last unless $o =~ /^-/;
-                return scan($t[0]) if $o =~ /^-[a-zA-Z]*c/ && @t;
-            }
-        }
-        return;
-    }
-    return;
-}
+    i, n = 0, len(command)
+    while i < n:
+        ch = command[i]
+        if ch == "'":
+            close = command.find("'", i + 1)
+            close = n if close < 0 else close
+            word = (word or "") + command[i + 1 : close]
+            i = close
+        elif ch == '"':
+            quoted = ""
+            i += 1
+            while i < n and command[i] != '"':
+                if command[i] == "\\" and i + 1 < n:
+                    i += 1
+                quoted += command[i]
+                i += 1
+            word = (word or "") + quoted
+        elif ch == "\\":
+            i += 1
+            if i < n and command[i] != "\n":
+                word = (word or "") + command[i]
+        elif ch in " \t":
+            flush()
+        elif ch == "#" and word is None:
+            newline = command.find("\n", i)
+            i = (n if newline < 0 else newline) - 1
+        elif ch in SEPARATORS:
+            end()
+        else:
+            word = (word or "") + ch
+        i += 1
+    end()
+    return done
 
-sub scan {
-    for my $seg (segments($_[0])) {
-        my $r = check_segment($seg);
-        return $r if defined $r;
-    }
-    return;
-}
 
-my $r = scan($ENV{CMD});
-print $r if defined $r;
-PERL
-)"
+def whole_tree(pathspec: str) -> bool:
+    rest = re.sub(r"^:(?:/|\(top\))", "", pathspec)
+    top = rest != pathspec
+    return bool(re.fullmatch(r"[./*]+", rest)) or (top and not rest)
 
-reason="$(CMD="$cmd" perl -e "$prog")"
 
-if [[ -n "$reason" ]]; then
-    echo "Blocked by claude-git-guard --- $reason" >&2
-    exit 2
-fi
+def check_push(args: list[str]) -> str | None:
+    forced = any(
+        a in ("--force", "--mirror") or re.match(r"-[a-zA-Z]*f", a) or a[:1] == "+"
+        for a in args
+    )
+    return FORCE_PUSH if forced else None
+
+
+def check_add(args: list[str]) -> str | None:
+    paths = False
+    for arg in args:
+        if not paths and arg == "--":
+            paths = True
+        elif not paths and arg.startswith("-"):
+            if arg in ("--all", "--update") or re.match(r"-[a-zA-Z]*[Au]", arg):
+                return ADD_ALL
+        elif whole_tree(arg):
+            return ADD_TREE
+    return None
+
+
+def check_commit(args: list[str]) -> str | None:
+    rest = iter(args)
+    paths = False
+    for arg in rest:
+        if not paths and arg == "--":
+            paths = True
+        elif paths or not arg.startswith("-"):
+            if whole_tree(arg):
+                return COMMIT_TREE
+        elif arg == "--all":
+            return COMMIT_ALL
+        elif arg.startswith("--"):
+            if arg in COMMIT_LONG_VALUE:
+                next(rest, None)
+        else:
+            # A cluster of short flags: -a anywhere before one that takes a
+            # value, whose value is the rest of the cluster or the next word.
+            flags = arg[1:]
+            for j, flag in enumerate(flags):
+                if flag == "a":
+                    return COMMIT_ALL
+                if flag in "mFCct":
+                    if j == len(flags) - 1:
+                        next(rest, None)
+                    break
+                if flag == "S":
+                    break
+    return None
+
+
+def check_git(args: list[str]) -> str | None:
+    rest = iter(args)
+    for arg in rest:
+        if arg.startswith("-"):
+            if arg in GLOBAL_VALUE:
+                next(rest, None)
+            continue
+        following = list(rest)
+        if arg == "push":
+            return check_push(following)
+        if arg in ("add", "stage"):
+            return check_add(following)
+        if arg == "commit":
+            return check_commit(following)
+        return None
+    return None
+
+
+def check_segment(words: list[str]) -> str | None:
+    words = list(words)
+    while words:
+        head = words.pop(0)
+        if head in KEYWORDS or re.match(r"\w+=", head):
+            continue
+        name = head.rsplit("/", 1)[-1]
+        if name in WRAPPERS:
+            while words and words[0].startswith("-"):
+                option = words.pop(0)
+                if option == "--":
+                    break
+                if len(option) == 2 and option[1] in WRAPPERS[name] and words:
+                    words.pop(0)
+            if name == "timeout" and words:
+                words.pop(0)  # its duration
+            continue
+        if name == "git":
+            return check_git(words)
+        if name == "eval":
+            return scan(" ".join(words))
+        if SHELL.fullmatch(name):
+            while words:
+                option = words.pop(0)
+                if not option.startswith("-"):
+                    break
+                if re.match(r"-[a-zA-Z]*c", option) and words:
+                    return scan(words[0])
+        return None
+    return None
+
+
+def scan(command: str) -> str | None:
+    """Why the command is forbidden, or None when it isn't."""
+    return next(filter(None, map(check_segment, segments(command))), None)
+
+
+def main() -> int:
+    try:
+        command = json.load(sys.stdin).get("tool_input", {}).get("command") or ""
+        reason = scan(command) if isinstance(command, str) else "unreadable command"
+    except Exception as error:  # noqa: BLE001 - whatever went wrong, block
+        reason = f"it could not read the hook payload ({error!r})"
+    if reason:
+        print(f"Blocked by claude-git-guard --- {reason}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

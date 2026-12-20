@@ -12,7 +12,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.dotfiles/bin/claude-git-guard",
+            "command": "$HOME/.dotfiles/bin/claude-git-guard || exit 2",
             "timeout": 10
           }
         ]

@@ -15,7 +15,8 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[1] / "bin" / "claude-git-guard"
+REPO = Path(__file__).resolve().parents[1]
+SCRIPT = REPO / "bin" / "claude-git-guard"
 
 
 def run(command: str) -> subprocess.CompletedProcess[str]:
@@ -162,23 +163,50 @@ def test_commit_all_has_its_own_message() -> None:
     assert "git commit -a" in run("git commit -am x").stderr
 
 
-@pytest.mark.parametrize("missing", ["jq", "perl"])
-def test_fails_closed_without_tool(tmp_path: Path, missing: str) -> None:
-    present = "perl" if missing == "jq" else "jq"
-    for name in ("bash", "cat", present):
-        found = shutil.which(name)
-        assert found
-        (tmp_path / name).symlink_to(found)
+@pytest.mark.parametrize("payload", ["", "not json", "[]", '{"tool_input": 3}'])
+def test_blocks_a_payload_it_cannot_read(payload: str) -> None:
     result = subprocess.run(
-        [str(SCRIPT)],
+        [str(SCRIPT)], input=payload, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 2
+    assert "claude-git-guard" in result.stderr
+
+
+def test_a_command_of_another_type_is_blocked() -> None:
+    payload = json.dumps({"tool_input": {"command": ["git", "add", "-A"]}})
+    result = subprocess.run(
+        [str(SCRIPT)], input=payload, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 2
+
+
+def test_the_registered_hook_blocks_when_the_guard_cannot_start(
+    tmp_path: Path,
+) -> None:
+    """Without uv the script never runs, and the hook's command still exits 2."""
+    settings = json.loads((REPO / "claude" / "settings.json").read_text())
+    [command] = [
+        hook["command"]
+        for entry in settings["hooks"]["PreToolUse"]
+        for hook in entry["hooks"]
+        if "claude-git-guard" in hook["command"]
+    ]
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".dotfiles").symlink_to(REPO)
+    empty = tmp_path / "bin"
+    empty.mkdir()
+    sh = shutil.which("sh")
+    assert sh
+    result = subprocess.run(
+        [sh, "-c", command],
         input=json.dumps({"tool_input": {"command": "ls"}}),
         capture_output=True,
         text=True,
         check=False,
-        env={"PATH": str(tmp_path)},
+        env={"PATH": str(empty), "HOME": str(home)},
     )
     assert result.returncode == 2
-    assert missing in result.stderr
 
 
 if __name__ == "__main__":
