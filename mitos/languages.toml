@@ -56,6 +56,8 @@ args = ["--stdio"]
 # mitos/runtime/queries/astromotion-deck/
 [[language]]
 name = "astromotion-deck"
+text-width = 80
+soft-wrap = { enable = true, wrap-at-text-width = true }
 scope = "source.markdown"
 grammar = "markdown"
 language-servers = ["marksman"]
@@ -77,6 +79,8 @@ formatter = { command = "fmt-buffer", args = [
 # mitos/runtime/queries/backlog-task/
 [[language]]
 name = "backlog-task"
+text-width = 80
+soft-wrap = { enable = true, wrap-at-text-width = true }
 scope = "source.markdown"
 grammar = "markdown"
 language-servers = ["marksman"]
@@ -90,6 +94,8 @@ auto-format = false
 # mitos/runtime/queries/wiz-record/
 [[language]]
 name = "wiz-record"
+text-width = 80
+soft-wrap = { enable = true, wrap-at-text-width = true }
 scope = "source.markdown"
 grammar = "markdown"
 language-servers = ["wiz", "marksman"]
@@ -115,6 +121,8 @@ args = ["lsp"]
 # (`ms --health mdx` reports it).
 [[language]]
 name = "mdx"
+text-width = 80
+soft-wrap = { enable = true, wrap-at-text-width = true }
 scope = "source.markdown"
 grammar = "markdown"
 language-servers = ["marksman"]
@@ -128,6 +136,8 @@ formatter = { command = "fmt-buffer", args = [
 
 [[language]]
 name = "markdown"
+text-width = 80
+soft-wrap = { enable = true, wrap-at-text-width = true }
 language-servers = ["marksman"]
 auto-format = true
 file-types = [
