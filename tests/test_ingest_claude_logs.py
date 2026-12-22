@@ -13,6 +13,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -103,6 +104,27 @@ def test_host_directory_that_never_shipped_is_stale(home: Path) -> None:
     result = ingest(home)
     assert result.returncode != 0
     assert "newbox (no heartbeat and no dated session)" in result.stderr
+
+
+@pytest.mark.parametrize(("days", "alarms"), [(1, False), (0, True), (-1, True)])
+def test_away_host_is_not_checked_until_its_date(
+    home: Path, days: int, alarms: bool
+) -> None:
+    ship_session(home, "daysy", OLD)
+    away = home / ".local" / "state" / "host-away"
+    away.mkdir(parents=True)
+    (away / "daysy").write_text(f"{date.today() + timedelta(days=days)}\n")
+    result = ingest(home)
+    assert (result.returncode != 0) == alarms, result.stderr
+    assert ("daysy (newest session" in result.stderr) == alarms
+
+
+def test_malformed_away_date_fails(home: Path) -> None:
+    ship_session(home, "daysy", NOW)
+    away = home / ".local" / "state" / "host-away"
+    away.mkdir(parents=True)
+    (away / "daysy").write_text("soon\n")
+    assert ingest(home).returncode != 0
 
 
 def interactive_by_file(home: Path) -> dict[str, int | None]:
