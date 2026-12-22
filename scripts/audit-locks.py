@@ -51,6 +51,14 @@ def requirements(path: Path) -> str:
 NOT_UV_LOCKS = {".github/workflows/actions.lock", "mise.lock"}
 
 
+# Advisories with no fixed release to move to. Delete each once there is one.
+IGNORED = [
+    # pillow 13.0.0: a crafted image can crash ImageMath's integer division,
+    # which nothing here uses.
+    "CVE-2026-137940",
+]
+
+
 def uv_locks(root: Path) -> list[str]:
     tracked = (
         subprocess.check_output(["git", "ls-files", "-z", "*.lock"], cwd=root)
@@ -83,6 +91,7 @@ def main() -> int:
                     "--require-hashes",
                     "-r",
                     str(target),
+                    *(f"--ignore-vuln={advisory}" for advisory in IGNORED),
                 ],
                 check=False,
             )
