@@ -89,6 +89,7 @@ gitu = "latest"
 # typing, message edits): they inject a helper into Messages.app and need SIP
 # off.
 "github:openclaw/imsg" = { version = "0.15.10", os = ["macos"] }
+blender = "latest"
 
 [settings]
 # The checkout's own mise.toml (its CI tools), so no machine has to be told to
