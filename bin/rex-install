@@ -33,7 +33,6 @@ source "$DOTFILES_DIR/lib/log.sh"
 RELEASES="https://blob.superlogical.com"
 BIN="${REX_PREFIX:-$HOME/.local}/bin"
 REX="$BIN/rex"
-# stable has no release yet
 CHANNEL=preview
 MODE=install
 while [[ $# -gt 0 ]]; do
