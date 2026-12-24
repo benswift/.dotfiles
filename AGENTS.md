@@ -21,7 +21,7 @@ repeat what the scripts already document.
 
 ## Key commands
 
-- `dotfiles` --- `update`, `apply`, `link`, `jobs`, `doctor` and the rest
+- `dotfiles` --- `update`, `apply`, `link`, `jobs`, `pause`, `doctor` and the rest
   (`bin/dotfiles`'s header says what each does). `dotfiles settings` lists keys
   a machine's merged agent settings hold beyond the repo's layers, to promote
   into one

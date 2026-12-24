@@ -13,6 +13,7 @@ something.
 
 from __future__ import annotations
 
+import datetime as dt
 import importlib.machinery
 import importlib.util
 import json
@@ -42,6 +43,12 @@ FAKES = {
         shift
         case "$verb" in
         show)
+            case "$*" in *LoadState*)
+                for unit; do :; done
+                [ -f "$HOME/.config/systemd/user/$unit" ] && echo loaded || echo not-found
+                exit 0
+                ;;
+            esac
             for arg; do
                 case "$arg" in -p | Id | UnitFileState | NeedDaemonReload | *\\**) continue ;; esac
                 state=linked stale=no
@@ -639,6 +646,40 @@ def test_the_overlays_doctor_reports_one_result_a_line(box: Box) -> None:
 
 
 # --- The command ----------------------------------------------------------
+
+
+def test_a_job_is_paused_until_its_date_and_can_be_resumed(
+    box: Box, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("HOME", str(box.home))
+    units = box.home / ".config/systemd/user"
+    units.mkdir(parents=True)
+    (units / "gigs.timer").touch()
+    until = dt.date.today() + dt.timedelta(days=7)
+    mod.pause(box.machine, until, ["gigs"])
+    drop_in = units / "gigs.service.d/paused.conf"
+    assert f"-ge {until:%Y%m%d}" in drop_in.read_text()
+    assert mod.pauses(box.machine) == {"gigs": until}
+    # A pause that is over is no longer listed.
+    drop_in.write_text(mod.pause_drop_in(dt.date.today()))
+    assert mod.pauses(box.machine) == {}
+    mod.resume(box.machine, ["gigs"])
+    assert not drop_in.parent.exists()
+
+
+def test_nothing_is_paused_when_a_job_or_date_is_wrong(
+    box: Box, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(box.home))
+    units = box.home / ".config/systemd/user"
+    units.mkdir(parents=True)
+    (units / "gigs.timer").touch()
+    today = dt.date.today()
+    with pytest.raises(SystemExit, match="no typo.timer"):
+        mod.pause(box.machine, today + dt.timedelta(days=7), ["gigs", "typo"])
+    with pytest.raises(SystemExit, match="isn't in the future"):
+        mod.pause(box.machine, today, ["gigs"])
+    assert mod.pauses(box.machine) == {}
 
 
 def test_the_command_links_the_repo_into_an_empty_home(tmp_path: Path) -> None:

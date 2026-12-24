@@ -14,6 +14,10 @@
                         last, as install.sh runs it)
     dotfiles link [-n]  links and merged settings files only
     dotfiles jobs [-n]  this host's jobs only
+    dotfiles pause <date> <job>...
+                        skip a job's runs until that date (Linux)
+    dotfiles resume <job>...
+                        end a pause early
     dotfiles doctor     check all of it, and the tools the rest relies on
     dotfiles settings   machine-local changes to the merged settings files
     dotfiles edit       open the checkout in $EDITOR
@@ -23,6 +27,14 @@ manifest.toml says what a machine should have, and its header describes the
 tables. `link` and `jobs` work out the steps that would bring this machine in
 line and take them. Doctor reports the same steps as failures, so there is one
 account of what "in line" means.
+
+`pause` writes a drop-in for each job, such as `dotfiles pause 2030-01-31
+ooc-find-gigs`. Its timer still fires, but systemd skips the run without
+failing the job, and from that date the job runs again. A skip does trigger
+OnSuccess=, so it clears the job's open oncall task.
+Starting a paused job by hand is skipped too: resume it first. bin/pkb-health
+reads the date from the drop-in, so a paused job isn't reported as stale, and
+doctor lists what is paused.
 
 No dependencies: install.sh runs this before anything else is installed, with
 only uv to hand.
@@ -42,6 +54,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import datetime as dt
 import io
 import json
 import os
@@ -629,6 +642,74 @@ def jobs(machine: Machine, desired: Desired, *, dry_run: bool = False) -> bool:
     return take(steps, dry_run=dry_run)
 
 
+# bin/pkb-health reads this file too, for the date in its first line.
+PAUSE_FILE = "paused.conf"
+
+
+def units_directory(machine: Machine) -> Path:
+    return machine.home / ".config/systemd/user"
+
+
+def pause_drop_in(until: dt.date) -> str:
+    # ExecCondition runs ahead of any ExecStartPre. $$ and %% are systemd's
+    # escapes for $ and %.
+    return f"""# paused until {until}
+# Written by `dotfiles pause`; `dotfiles resume` removes it.
+[Service]
+ExecCondition=/bin/sh -c 'test "$$(date +%%Y%%m%%d)" -ge {until:%Y%m%d}'
+"""
+
+
+def pauses(machine: Machine) -> dict[str, dt.date]:
+    """Each paused job and the date it runs again, leaving out pauses that are over."""
+    found = {}
+    for path in sorted(units_directory(machine).glob(f"*.service.d/{PAUSE_FILE}")):
+        first = path.read_text().partition("\n")[0]
+        until = dt.date.fromisoformat(first.removeprefix("# paused until "))
+        if until > dt.date.today():
+            found[path.parent.name.removesuffix(".service.d")] = until
+    return found
+
+
+def require_linux(machine: Machine) -> None:
+    if machine.system != "linux":
+        sys.exit("dotfiles: only systemd jobs can be paused")
+
+
+def pause(machine: Machine, until: dt.date, names: Sequence[str]) -> None:
+    require_linux(machine)
+    if until <= dt.date.today():
+        sys.exit(f"dotfiles: {until} isn't in the future")
+    # All are checked before any is paused.
+    for name in names:
+        state = systemctl("show", "-p", "LoadState", "--value", f"{name}.timer")
+        if state.strip() != "loaded":
+            sys.exit(f"dotfiles: no {name}.timer on this machine")
+    for name in names:
+        path = units_directory(machine) / f"{name}.service.d" / PAUSE_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(pause_drop_in(until))
+        print(f"{name} paused until {until}")
+    systemctl("daemon-reload")
+
+
+def resume(machine: Machine, names: Sequence[str]) -> None:
+    require_linux(machine)
+    paths = {
+        name: units_directory(machine) / f"{name}.service.d" / PAUSE_FILE
+        for name in names
+    }
+    for name, path in paths.items():
+        if not path.is_file():
+            sys.exit(f"dotfiles: {name} isn't paused")
+    for name, path in paths.items():
+        path.unlink()
+        with contextlib.suppress(OSError):  # it holds other drop-ins
+            path.parent.rmdir()
+        print(f"{name} resumed")
+    systemctl("daemon-reload")
+
+
 def running(desired: Desired) -> str:
     names = [*desired.units, *(plist.stem for plist in desired.plists)]
     return f"{len(names)} jobs enabled: {', '.join(names)}"
@@ -849,6 +930,8 @@ def check_jobs(machine: Machine, desired: Desired) -> Iterator[Result]:
     if not steps:
         yield ok(running(desired))
     yield from outstanding(steps, "dotfiles jobs")
+    for name, until in pauses(machine).items():
+        yield Result("warn", f"{name} paused until {until}")
     # launchd reports nothing about a job it has stopped starting, and its last
     # exit code is non-zero after any blip launchd-run deliberately ignores (a
     # sleep, a single failure). What says a job is alive is the stamp
@@ -1147,6 +1230,10 @@ def main() -> int:
         dry.add_argument(
             "-n", "--dry-run", action="store_true", help="say what would change"
         )
+    pausing = commands.add_parser("pause")
+    pausing.add_argument("until", type=dt.date.fromisoformat, metavar="YYYY-MM-DD")
+    pausing.add_argument("jobs", nargs="+", metavar="job")
+    commands.add_parser("resume").add_argument("jobs", nargs="+", metavar="job")
     args = parser.parse_args()
     machine = Machine.current()
     # Off a terminal Python holds its output back, which would put this
@@ -1168,6 +1255,12 @@ def main() -> int:
             update(machine)
         case "apply":
             return apply(machine, start_jobs=not args.no_jobs)
+        case "pause":
+            pause(machine, args.until, args.jobs)
+            return 0
+        case "resume":
+            resume(machine, args.jobs)
+            return 0
 
     desired = resolve(manifests(machine), machine)
     match args.command:
