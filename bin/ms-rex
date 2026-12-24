@@ -30,7 +30,7 @@ paths=()
 for file in "$@"; do paths+=("$(abspath "$file")"); done
 label="$(basename "${paths[0]}")"
 
-# A block ID also names the session that holds it, and Rex sets REX_SESSION
-# only in some panes.
-rex split -s "${REX_SESSION:-$REX_BLOCK}" -b "$REX_BLOCK" --split=right \
+# A block ID also names the session that holds it. REX_SESSION goes stale when
+# the tab moves to another session, so don't use it.
+rex split -s "$REX_BLOCK" -b "$REX_BLOCK" --split=right \
     -c "$PWD" --label "${label%%:*}" -- "$ms" "${paths[@]}"
