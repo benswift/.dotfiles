@@ -5,8 +5,8 @@
 # Rex's own installer (pkgs.superlogical.com/rex/install.sh) either adds a
 # system package repository with services and an ssh_config include, or with
 # --tarball puts the binary in /usr/local/bin via sudo. This does what its
-# --tarball does, but per-user and with nothing outside ~/.local/bin, so the
-# trial reverts by deleting `rex` and `rex-net-*`: it reads the channel's release
+# --tarball does, but per-user and with nothing outside ~/.local/bin, so
+# deleting `rex` and `rex-net-*` uninstalls it: it reads the channel's release
 # from the release API, checks the archive's sha256 and installs what's inside.
 # Rex looks for its helpers only in its own folder, and `--tailscale` in
 # rex.service needs rex-net-tailscale; without it the server still starts, but
