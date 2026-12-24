@@ -102,6 +102,25 @@ def test_run_past_its_limit_is_stuck() -> None:
     assert problem.key == "job:stuck" and "7h" in problem.message
 
 
+def test_a_paused_job_is_left_out_then_given_time_to_run() -> None:
+    old = status(last_exit=NOW - timedelta(days=20), result="exec-condition")
+
+    def problems(paused: datetime) -> set[str]:
+        return keys(health.evaluate_unit("job", FOUR_HOURLY, old, NOW, paused))
+
+    assert problems(NOW + timedelta(days=1)) == set()
+    assert problems(NOW - timedelta(hours=3)) == set()
+    assert problems(NOW - timedelta(hours=6)) == {"job:stale"}
+
+
+def test_paused_until_reads_the_drop_in(tmp_path: Path) -> None:
+    assert health.paused_until("job", tmp_path) is None
+    drop_in = tmp_path / "job.service.d/paused.conf"
+    drop_in.parent.mkdir()
+    drop_in.write_text("# paused until 2030-01-31\n[Service]\n")
+    assert health.paused_until("job", tmp_path) == datetime(2030, 1, 31).astimezone()
+
+
 def test_never_run() -> None:
     problems = health.evaluate_unit(
         "job", FOUR_HOURLY, status(last_exit=None, last_trigger=None), NOW

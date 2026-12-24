@@ -16,7 +16,9 @@ the unit's own OnFailure=unit-oncall@ hook when it has one, which reports it
 straight away; reporting it here as well would file and page it twice. "Recently" comes from the
 timer itself: the widest gap between its next OnCalendar elapses, plus its
 RandomizedDelaySec, plus a quarter of that gap (at least 30 minutes) for the
-run to finish. A run still going after that long is reported as stuck. Host
+run to finish. A run still going after that long is reported as stuck. A job
+paused with `dotfiles pause` is left out until its date, and is then given one
+schedule's grace from that date to run. Host
 checks run a command over ssh and compare stdout to a regex (or expect
 nothing). Config format:
 
@@ -51,6 +53,7 @@ from pathlib import Path
 
 MIN_GRACE = timedelta(minutes=30)
 KEY_PREFIX = "health:"
+UNITS_DIR = Path.home() / ".config/systemd/user"
 ITERATIONS = 50
 SPAN_UNITS = {
     "us": 1e-6,
@@ -221,13 +224,29 @@ def unit_status(name: str) -> tuple[UnitStatus, Schedule | None]:
     return status, unit_schedule(timer)
 
 
+def paused_until(name: str, units: Path = UNITS_DIR) -> datetime | None:
+    """When the job's latest pause ends or ended, from the drop-in `dotfiles
+    pause` writes."""
+    path = units / f"{name}.service.d" / "paused.conf"
+    if not path.is_file():
+        return None
+    first = path.read_text().partition("\n")[0]
+    return datetime.fromisoformat(first.removeprefix("# paused until ")).astimezone()
+
+
 def hours(span: timedelta) -> str:
     return f"{span.total_seconds() / 3600:.0f}h"
 
 
 def evaluate_unit(
-    name: str, schedule: Schedule | None, status: UnitStatus, now: datetime
+    name: str,
+    schedule: Schedule | None,
+    status: UnitStatus,
+    now: datetime,
+    paused: datetime | None = None,
 ) -> list[Problem]:
+    if paused is not None and now < paused:
+        return []
     problems: list[Problem] = []
     if not status.timer_active:
         problems.append(
@@ -237,7 +256,7 @@ def evaluate_unit(
         )
     if not status.hooked and (
         status.active_state == "failed"
-        or status.result not in ("success", "unknown", "")
+        or status.result not in ("success", "exec-condition", "unknown", "")
     ):
         problems.append(
             Problem(
@@ -264,6 +283,8 @@ def evaluate_unit(
             )
         return problems
     last = status.last_exit or status.last_trigger
+    if last is not None and paused is not None:
+        last = max(last, paused)
     if last is None:
         problems.append(
             Problem(f"{name}:never", f"{name}: has never run on this machine")
@@ -382,7 +403,7 @@ def main(argv: list[str] | None = None) -> int:
     problems: list[Problem] = []
     for name in config.units:
         status, schedule = unit_status(name)
-        problems += evaluate_unit(name, schedule, status, now)
+        problems += evaluate_unit(name, schedule, status, now, paused_until(name))
     for host, checks in config.hosts.items():
         problems += check_host(host, checks)
     ok = report(problems)
