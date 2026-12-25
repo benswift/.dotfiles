@@ -15,6 +15,10 @@ Documentation=https://www.superlogical.com/rex/docs/linux/remote-access.md
 # KillMode=mixed, as in Rex's own unit: by default a stop signals every process
 # at once, and a plugin that exits before the server has saved its blocks loses
 # what they held (in wiz-tui's, the cursor and marks).
+# Delegate and the two lines after it, also from Rex's unit, let the server give
+# each terminal and plugin a cgroup of its own. systemd-oomd kills a whole cgroup
+# when memory runs short, so it then ends one terminal instead of every session.
+# Never set REX_CGROUP_DELEGATED without Delegate=yes.
 StartLimitIntervalSec=10min
 StartLimitBurst=5
 OnFailure=unit-oncall@%n.service
@@ -26,6 +30,9 @@ Restart=on-failure
 RestartSec=10
 OOMPolicy=continue
 KillMode=mixed
+Delegate=yes
+DelegateSubgroup=server
+Environment=REX_CGROUP_DELEGATED=1
 
 [Install]
 WantedBy=default.target
