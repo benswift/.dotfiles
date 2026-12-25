@@ -23,7 +23,8 @@
 # A new binary replaces the installed one only once it has passed its repo's
 # tests and, for the engine, this repo's tests/test_*_wiz.py: oncall,
 # unit-oncall and launchd-run drive the wiz CLI, so a new engine has to pass
-# their suites too. A failure leaves the installed binary as it was.
+# their suites too. A failure leaves the installed binary as it was. A Rex server
+# with wiz-tui as a plugin (rex/init.lua) then restarts the plugin.
 #
 # Usage:
 #   wiz-build              build and install both at their mains (no-op if current)
@@ -149,6 +150,17 @@ run_suites() {
     done
 }
 
+# Rex keeps a plugin on the binary it started with, whatever replaces the file.
+# The plugin's blocks keep their cursor and marks.
+restart_rex_plugin() {
+    command -v rex >/dev/null || return 0
+    rex --autostart=false server status --json 2>/dev/null |
+        jq -e 'any(.plugins[]?; .name == "wiz")' >/dev/null || return 0
+    info "Restarting Rex's wiz plugin"
+    rex --autostart=false api call server.plugin_restart '{"name":"wiz"}' >/dev/null ||
+        warn "couldn't restart it, so its blocks still run the old wiz-tui"
+}
+
 check_shadowing() {
     local found
     found="$(command -v "$NAME" 2>/dev/null || true)"
@@ -206,6 +218,7 @@ for name in wiz wiz-tui; do
         if build "$rev"; then
             report || status=1
             check_shadowing || true
+            [[ "$NAME" != wiz-tui ]] || restart_rex_plugin
         else
             status=1
             # wiz-tui needs the engine it was written against.
