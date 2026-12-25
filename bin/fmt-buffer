@@ -117,9 +117,12 @@ astro | typescript | tsx | javascript | jsx) cmd=(oxfmt-project "$f") ;;
 # arrives as --stdin-filename; an excluded buffer comes back unchanged.
 python) cmd=(ruff format --force-exclude --stdin-filename "$f" -) ;;
 # mix format needs the project's .formatter.exs, so it runs from the mix root.
-# Outside a mix project there is nothing to format with.
+# Outside a mix project there is nothing to format with. If a dependency has to
+# be compiled first, mix prints the build log to stdout too, ahead of the
+# formatted code: MIX_QUIET silences mix itself, and `built` catches the rest.
 elixir | heex)
     if cwd="$(root_with mix.exs)"; then
+        export MIX_QUIET=1
         cmd=(mix format --stdin-filename "$f" -)
     fi
     ;;
@@ -154,4 +157,15 @@ if [[ -n "$cwd" ]]; then
     cd "$cwd"
 fi
 "${cmd[@]}" <"$src" >"$out"
+
+# A dependency built with make logs under a `==> name` line, which no Elixir
+# file starts with. Now that it's built, formatting again prints only the code.
+built() { [[ "$lang" == @(elixir|heex) && "$(head -n 1 "$out")" == '==> '* ]]; }
+if built; then
+    "${cmd[@]}" <"$src" >"$out"
+    if built; then
+        echo "fmt-buffer: mix printed a build log with the formatted code" >&2
+        exit 1
+    fi
+fi
 cat "$out"

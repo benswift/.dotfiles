@@ -157,6 +157,39 @@ def test_failed_formatter_is_reported_and_leaves_the_file(tmp_path: Path) -> Non
     assert path.read_text() == "x = (1,\n"
 
 
+@pytest.mark.parametrize("log", ["", 'IO.puts("==> plugin")'])
+def test_a_dependency_compiled_on_the_way_stays_out_of_the_buffer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, log: str
+) -> None:
+    need("mix")
+    monkeypatch.setenv("MISE_TRUSTED_CONFIG_PATHS", str(tmp_path))
+    project = 'def project, do: [app: :{}, version: "0.1.0", deps: {}]'
+    files = {
+        "mise.toml": '[tools]\nelixir = "latest"\nerlang = "latest"\n',
+        "mix.exs": "defmodule App.MixProject do\n  use Mix.Project\n  "
+        + project.format("app", '[{:plugin, path: "plugin"}]')
+        + "\nend\n",
+        "plugin/mix.exs": "defmodule Plugin.MixProject do\n  use Mix.Project\n  "
+        + project.format("plugin", "[]")
+        + "\nend\n",
+        "plugin/lib/plugin.ex": f"""defmodule Plugin do
+  @behaviour Mix.Tasks.Format
+  {log}
+  def features(_), do: [extensions: [".plugin"]]
+  def format(contents, _), do: contents
+end
+""",
+        ".formatter.exs": "[plugins: [Plugin]]\n",
+        "lib/app.ex": "defmodule   App do\nend\n",
+    }
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    path = tmp_path / "lib" / "app.ex"
+    result = fmt_buffer(path, text=path.read_text())
+    assert result.stdout == "defmodule App do\nend\n", result.stderr
+
+
 def test_project_can_turn_a_language_off(tmp_path: Path) -> None:
     need("oxfmt")
     project = tmp_path / "paper"
