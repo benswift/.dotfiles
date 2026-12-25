@@ -2,12 +2,10 @@
 # oxfmt-project --- format a buffer with the project's own oxfmt, as a
 # stdin->stdout formatter.
 #
-# oxfmt formats .astro (and .svelte) through packages it loads from the
-# project, such as @astrojs/compiler-rs, which a global oxfmt can't resolve. So
-# this walks up from the file to the nearest node_modules/.bin/oxfmt, which
-# also means a save formats exactly as the project's `pnpm format` and CI do.
-# With no project oxfmt it falls back to the global one; if that fails too (an
-# .astro file outside any project, say), the buffer passes through unchanged.
+# This walks up from the file to the nearest node_modules/.bin/oxfmt, so a save
+# formats exactly as the project's `pnpm format` and CI do. With no project
+# oxfmt it falls back to the global one; if that fails too, the buffer passes
+# through unchanged.
 #
 # It runs from the file's directory with the file's absolute path, so the
 # project's .oxfmtrc.json, its overrides and its ignorePatterns all apply.
