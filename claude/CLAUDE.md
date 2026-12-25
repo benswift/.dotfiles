@@ -25,8 +25,8 @@ work, which may span several repos. Other agents may be working in it.
 
 If a repo has changes you didn't make, or before a push or wide-reaching edit,
 find who else is there with `claude agents --json` (match on `cwd`) and
-coordinate through `SendMessage`. Never `rex send` to another agent's pane: it
-arrives as though I typed it.
+coordinate through `SendMessage`. `rex send` to an agent's pane works too (and
+reaches Codex), but say who you are, since it arrives as though I typed it.
 
 ## Writing rules
 
