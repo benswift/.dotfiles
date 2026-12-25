@@ -12,6 +12,9 @@ Documentation=https://www.superlogical.com/rex/docs/linux/remote-access.md
 # Five failed starts within ten minutes stops the retries and pages via
 # unit-oncall. OOMPolicy=continue: when the kernel OOM-kills a process in a
 # pane, the default (stop) would take down the server and every session too.
+# KillMode=mixed, as in Rex's own unit: by default a stop signals every process
+# at once, and a plugin that exits before the server has saved its blocks loses
+# what they held (in wiz-tui's, the cursor and marks).
 StartLimitIntervalSec=10min
 StartLimitBurst=5
 OnFailure=unit-oncall@%n.service
@@ -22,6 +25,7 @@ ExecStart=/home/ben/.local/bin/rex server run --tailscale
 Restart=on-failure
 RestartSec=10
 OOMPolicy=continue
+KillMode=mixed
 
 [Install]
 WantedBy=default.target
