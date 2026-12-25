@@ -279,6 +279,31 @@ formatter = { command = "fmt-buffer", args = [
 ] }
 auto-format = true
 
+# Hover and go to definition (with the cursor on a name's first character) and
+# `:format`. Its diagnostics are off: it checks a file without the sibling
+# modules that a project's build finds, and reports errors in code that
+# compiles. Its list of symbols is empty, so mitos uses tags.scm.
+[language-server.cinch]
+command = "cinch-lsp"
+
+[[language]]
+name = "cinch"
+scope = "source.cinch"
+file-types = ["cinch"]
+comment-token = "--"
+block-comment-tokens = { start = "{-", end = "-}" }
+indent = { tab-width = 2, unit = "  " }
+language-servers = [{ name = "cinch", except-features = [
+  "diagnostics",
+  "document-symbols",
+] }]
+
+# A branch of the compiler's repo that parses the current syntax. The repo
+# doesn't carry src/parser.c, so bin/mitos-grammars generates it.
+[[grammar]]
+name = "cinch"
+source = { git = "https://github.com/benswift/cinch", rev = "6f0f8a6486fe5c7b380599b30c553b36e456d337", subpath = "tooling/tree-sitter-cinch" }
+
 [[grammar]]
 name = "extempore"
 source = { git = "https://github.com/extemporelang/tree-sitter-extempore", rev = "af565e480db6db194ef59751bd15ccc227d89aa8" }
