@@ -97,6 +97,11 @@ gitu = "latest"
 "github:openclaw/imsg" = { version = "0.15.10", os = ["macos"] }
 blender = "latest"
 
+[env]
+# Hex's counterpart of minimum_release_age below. A fix for an advisory is
+# exempt.
+HEX_COOLDOWN = "3d"
+
 [settings]
 # The checkout's own mise.toml (its CI tools), so no machine has to be told to
 # trust it.
