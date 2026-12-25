@@ -17,6 +17,13 @@ last ACTIVE_DAYS: GitHub repos under GITHUB_OWNERS plus GITHUB_EXTRA, and GitLab
 projects Ben maintains on GITLAB_HOSTS. Forks and archived repos are skipped,
 and so is a failure older than ACTIVE_DAYS (a repo nobody has built since).
 
+LIVE_APPS are Elixir apps whose CI has a `deploy` job. GitHub raises no Dependabot
+alerts for Hex packages, so for one whose CI is green the sweep also runs `mix
+hex.audit`, once its lockfile is AUDIT_EVERY old, and a finding counts as red.
+A scheduled CI run would do the same, but it emails Ben each time it fails, and
+GitHub turns schedules off in a public repo that's quiet for 60 days. These apps
+are read however long ago they were pushed.
+
 A green repo has its oncall task (key `ci:<host>/<repo>`, tag `ci`) cleared. A
 red one with no open task is handed to the agent if it's AUTOFIX: a fresh clone
 in a temp dir, agent-run with the failing runs appended to the instructions.
@@ -27,8 +34,11 @@ red run on a commit the sweep itself made (a `CI-Sweep:` trailer). While a task
 is open the repo is Ben's, so the sweep leaves it alone until it goes green.
 At most MAX_FIXES agents run a day; the rest wait for the next run.
 
---dry-run prints the red repos and changes nothing. Exits 1 if any forge
-couldn't be read, so the workflow's failure reaches oncall.
+A fix restarts a live app, so none starts after RESTART_BEFORE o'clock, and the
+sweep waits for its deploy: one that fails pages too.
+
+--dry-run prints the red repos and changes nothing. Exits 1 if a forge couldn't
+be read or an audit couldn't run, so the workflow's failure reaches oncall.
 """
 
 from __future__ import annotations
@@ -36,9 +46,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -49,14 +61,25 @@ from urllib.parse import quote
 ACTIVE_DAYS = 90
 GITHUB_OWNERS = ("benswift", "extemporelang")
 GITHUB_EXTRA = ("digego/extempore",)
+LIVE_APPS = (
+    "ANUcybernetics/jane",
+    "ANUcybernetics/panic",
+    "benswift/little-luxton-counter",
+)
 GITLAB_HOSTS = ("gitlab.anu.edu.au", "gitlab.comp.anu.edu.au")
 # GitLab namespaces whose repos the agent may push to; the rest (teaching and
 # group repos) only page.
 GITLAB_AUTOFIX = ("u2548636/", "benswift/")
 RED = {"failure", "timed_out", "startup_failure"}
 SKIPPED_EVENTS = {"pull_request", "pull_request_target"}
-# wiz-due kills the whole run at 2h, so at most MAX_FIXES agents of AGENT_TIMEOUT.
+AUDIT = "mix hex.audit"
+AUDIT_EVERY = timedelta(days=7)
+# wiz-due runs a sweep it missed as soon as weddle is back, at any time of day.
+RESTART_BEFORE = 8
+# MAX_FIXES agents, each with a deploy to wait for, have to fit in the workflow's
+# own timeout, and that in the 2h wiz-due's unit allows.
 AGENT_TIMEOUT = 30 * 60
+DEPLOY_TIMEOUT = 15 * 60
 MAX_FIXES = 2
 TRAILER = "CI-Sweep:"
 
@@ -73,6 +96,10 @@ class Repo:
     @property
     def key(self) -> str:
         return f"ci:{self.host}/{self.path}"
+
+    @property
+    def live(self) -> bool:
+        return self.path in LIVE_APPS
 
 
 @dataclass(frozen=True)
@@ -110,12 +137,14 @@ def github_repos(since: datetime) -> Iterator[Repo]:
         rows += json.loads(
             run(["gh", "repo", "list", owner, "--limit", "1000", "--json", fields])
         )
-    for path in GITHUB_EXTRA:
+    for path in (*GITHUB_EXTRA, *LIVE_APPS):
         rows.append(json.loads(run(["gh", "repo", "view", path, "--json", fields])))
-    for row in rows:
+    for row in {row["nameWithOwner"]: row for row in rows}.values():
         branch = (row.get("defaultBranchRef") or {}).get("name")
         pushed = datetime.fromisoformat(row["pushedAt"])
-        if row["isFork"] or row["isArchived"] or not branch or pushed < since:
+        if row["isFork"] or row["isArchived"] or not branch:
+            continue
+        if pushed < since and row["nameWithOwner"] not in LIVE_APPS:
             continue
         yield Repo(
             "github.com",
@@ -204,6 +233,72 @@ def failures_for(repo: Repo) -> list[Failure]:
     return gitlab_failures(repo)
 
 
+def audit_found(result: subprocess.CompletedProcess[str]) -> bool:
+    """Whether an audit found anything; raise if it couldn't run."""
+    if not re.search(r"Found .*packages", result.stdout + result.stderr):
+        result.check_returncode()
+    return bool(result.returncode)
+
+
+def audit(repo: Repo) -> list[Failure]:
+    """Check a live app's locked packages for vulnerable and retired releases.
+
+    Each push runs the same audit in CI, so a lockfile younger than AUDIT_EVERY
+    has passed it lately, and waiting keeps the restarts to about one a week.
+    """
+    [commit] = gh_api(
+        f"repos/{repo.ident}/commits", path="mix.lock", sha=repo.branch, per_page="1"
+    )
+    changed = datetime.fromisoformat(commit["commit"]["committer"]["date"])
+    if datetime.now(UTC) - changed < AUDIT_EVERY:
+        return []
+    with tempfile.TemporaryDirectory(prefix="ci-sweep-") as tmp:
+        clone = f"{tmp}/repo"
+        run(["git", "clone", "--quiet", "--depth", "1", repo.clone_url, clone])
+        sha = run(["git", "-C", clone, "rev-parse", "HEAD"]).strip()
+        # A Hex of its own, since one before 2.5 checks no advisories and passes.
+        env = {
+            **os.environ,
+            "MISE_TRUSTED_CONFIG_PATHS": clone,
+            "MIX_HOME": f"{tmp}/mix",
+            "MIX_ARCHIVES": f"{tmp}/mix/archives",
+        }
+        mix = ["mise", "exec", "--", "mix"]
+        run([*mix, "local.hex", "--force"], cwd=clone, env=env)
+        run([*mix, "deps.get"], cwd=clone, env=env)
+        result = subprocess.run(
+            [*mix, "hex.audit"],
+            cwd=clone,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    if not audit_found(result):
+        return []
+    url = f"https://github.com/{repo.path}/blob/{sha}/mix.lock"
+    return [Failure(AUDIT, url, sha, False, datetime.now(UTC))]
+
+
+def deploy_problem(repo: Repo, sha: str) -> str | None:
+    """Wait for the deploy job of a push to a live app, skipped if its tests fail.
+
+    It's asked for by name, since GitHub can take minutes to list all of a
+    commit's runs, and the ones it lists before then may all have finished.
+    """
+    deadline = time.monotonic() + DEPLOY_TIMEOUT
+    while time.monotonic() < deadline:
+        time.sleep(30)
+        try:
+            jobs = gh_api(f"repos/{repo.ident}/commits/{sha}/check-runs")["check_runs"]
+        except subprocess.CalledProcessError:
+            continue  # a dropped connection, and the deadline still holds
+        for job in jobs:
+            if job["name"].lower() == "deploy" and job["status"] == "completed":
+                return None if job["conclusion"] == "success" else job["html_url"]
+    return f"no result after {DEPLOY_TIMEOUT // 60} minutes"
+
+
 def open_tasks() -> dict[str, str]:
     rows = json.loads(
         run(["wiz", "query", "anu", 'type == "task" && "ci" in tags', "-json"])
@@ -264,15 +359,27 @@ def attempt(repo: Repo, failures: list[Failure], instructions: str) -> tuple[boo
                 False,
                 output + "\n\nci-sweep: the agent said fixed but pushed nothing.",
             )
+        if repo.live and (problem := deploy_problem(repo, head)):
+            return (
+                False,
+                (
+                    f"{output}\n\nci-sweep: the fix is pushed, but it failed its tests or "
+                    f"its deploy, so check the app is up: {problem}"
+                ),
+            )
         return True, output
 
 
 def page(repo: Repo, failures: list[Failure], why: str) -> None:
     runs = "\n".join(f"- [{f.name}]({f.url})" for f in failures)
-    body = f"Default-branch CI on {repo.host}/{repo.path} is red.\n\n{runs}\n\n{why}\n"
+    title = f"CI red: {repo.path}"
+    state = f"Default-branch CI on {repo.host}/{repo.path} is red."
+    if any(f.name == AUDIT for f in failures):
+        title = f"Vulnerable packages: {repo.path}"
+        state = f"{repo.path} is live with vulnerable or retired packages."
     run(
-        ["oncall", "file", "-n", "-t", "ci", repo.key, f"CI red: {repo.path}"],
-        input=body,
+        ["oncall", "file", "-n", "-t", "ci", repo.key, title],
+        input=f"{state}\n\n{runs}\n\n{why}\n",
     )
 
 
@@ -305,8 +412,10 @@ def main() -> int:
     for repo in repos:
         try:
             failures = failures_for(repo)
+            if repo.live and not failures:
+                failures = audit(repo)
         except subprocess.CalledProcessError as e:
-            print(f"{repo.key}: couldn't read CI: {e.stderr.strip()}")
+            print(f"{repo.key}: couldn't check it: {e.stderr.strip()}")
             unreadable += 1
             continue
         if failures and all(f.at < since for f in failures):
@@ -337,6 +446,9 @@ def main() -> int:
         if any(f.by_sweep for f in failures):
             page(repo, failures, "The sweep's own fix didn't turn it green.")
             print(f"{repo.key}: red after the sweep's fix, paged")
+            continue
+        if repo.live and datetime.now().hour >= RESTART_BEFORE:
+            print(f"{repo.key}: red ({names}), left for the morning")
             continue
         if attempts == MAX_FIXES:
             print(f"{repo.key}: red ({names}), left for the next run")
