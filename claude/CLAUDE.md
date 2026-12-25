@@ -132,6 +132,10 @@ Use ast-grep (`sg`) for structural code queries: a function, class or method
 definition, its callers, an import, a rename. The `ast-grep` skill carries the
 pattern and rule syntax.
 
+The Bash tool runs zsh: quote globs meant for the command (`--include='*.md'`)
+and words starting with `=` (`echo '==='`), use arrays for multi-word commands,
+and never assign to `status` or `path`.
+
 ## Language and framework preferences
 
 - **mise**: always available via global config (`~/.config/mise/config.toml`).
