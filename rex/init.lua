@@ -15,6 +15,21 @@ rex.bind("alt+f", "toggle_floating")
 rex.bind("ctrl+j", "session.next")
 rex.bind("ctrl+k", "session.previous")
 
+-- wiz-tui's views as blocks: `rex block new me.benswift.wiz.tasks` opens one,
+-- and `wiz-tui selected` prints what is selected in the one in this tab. Linux
+-- only, as wiz-tui is built there and the systemd server's PATH reaches none
+-- of the programs it runs (wiz, git, rex and the editor).
+local home = os.getenv("HOME") or ""
+if home:match("^/home/") then
+  rex.plugin{
+    name    = "wiz",
+    command = { home .. "/.local/bin/wiz-tui", "rex" },
+    env     = {
+      PATH = home .. "/.local/bin:" .. home .. "/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin",
+    },
+  }
+end
+
 -- Alt f: toggle the active window's floating panes, opening one
 -- (in the focused pane's cwd) when there are none.
 rex.action{
