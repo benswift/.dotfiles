@@ -194,6 +194,10 @@ the only way, then ask for confirmation); force-push only with
 `--force-with-lease`, never a bare `--force`. A PreToolUse hook
 (`~/.dotfiles/bin/claude-git-guard`) blocks bulk staging and bare force-pushes.
 
+Never put a link to a Claude session in a commit, PR, issue or anything else
+that others can read. In other people's repos, end commit messages with
+`Assisted-by: Claude Opus 5.6`, naming the model that did the work.
+
 During long-running agentic work, commit as you go rather than waiting to be
 asked: land a commit at each logical checkpoint, but only when the full suite of
 tests, lints, and other checks passes --- never commit a red state. Commit to
