@@ -18,6 +18,16 @@ Ask before proceeding when requirements are ambiguous, or when you've found
 issues beyond the original task that would take the work somewhere I didn't ask
 for.
 
+### Other agents
+
+A Rex session is a project in the Claude desktop app's sense: a body of related
+work, which may span several repos. Other agents may be working in it.
+
+If a repo has changes you didn't make, or before a push or wide-reaching edit,
+find who else is there with `claude agents --json` (match on `cwd`) and
+coordinate through `SendMessage`. Never `rex send` to another agent's pane: it
+arrives as though I typed it.
+
 ## Writing rules
 
 Use clear, concise language with Australian English spelling. State findings and
