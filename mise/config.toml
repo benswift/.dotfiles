@@ -68,6 +68,12 @@ restic = "0.19.1"
 "forgejo:mergiraf/mergiraf" = "latest"
 oxipng = "latest"
 "github:WGUNDERWOOD/tex-fmt" = "latest"
+# Cinch's language server, for mitos: only the self-hosted compiler has one.
+# Renamed so that it never shadows the `cinch` that a project builds with. Every
+# release is a pre-release, which mise doesn't list, so there is no `latest`.
+"github:iand675/cinch" = { version = "nightly-20261224-7a2ca7d54f6e-51543038534", rename_exe = "cinch-nightly" }
+# bin/mitos-grammars generates the parsers that a grammar's repo leaves out.
+tree-sitter = "latest"
 flyctl = "latest"
 oxfmt = "latest"
 typstyle = "latest"

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # mitos-grammars --- fetch and build the tree-sitter grammars that
-# mitos/languages.toml adds ([[grammar]] entries: extempore, mutt-compose,
-# muttrc). The release mise installs already carries every bundled grammar.
+# mitos/languages.toml adds ([[grammar]] entries: cinch, extempore,
+# mutt-compose, muttrc). The release mise installs already carries every bundled grammar.
 #
 # `ms --grammar build` with no `use-grammars` key rebuilds all ~300, and the
 # copies it writes to ~/.local/share/mitos/runtime/grammars outrank the
@@ -10,6 +10,9 @@
 # prepended, the list made from the [[grammar]] entries so languages.toml need
 # not repeat them; built grammars still land in the real data dir. Already-built
 # grammars at the pinned rev are left alone, so a rerun costs nothing.
+#
+# Between the two it generates src/parser.c for a grammar whose repo leaves it
+# out, with tree-sitter's own JavaScript runtime, so that needs no node.
 #
 # Run after changing a [[grammar]] entry or bumping mitos in mise/config.toml;
 # `dotfiles update` runs it too.
@@ -68,4 +71,26 @@ trap 'rm -rf "$tmp"' EXIT
 } >"$tmp/languages.toml"
 
 MITOS_CONFIG_DIR="$tmp" ms --grammar fetch
+
+# Grammars in a subfolder of their repo have a `subpath`.
+sources="${XDG_DATA_HOME:-$HOME/.local/share}/mitos/runtime/grammars/sources"
+while read -r name subpath; do
+    dir="$sources/$name/$subpath"
+    if [[ ! -f "$dir/src/parser.c" || "$dir/grammar.js" -nt "$dir/src/parser.c" ]]; then
+        (cd "$dir" && tree-sitter generate --js-runtime native)
+    fi
+done < <(awk '
+    /^\[\[grammar\]\]/ { g = 1; next }
+    /^\[/ { g = 0 }
+    g && /^name *=/ { name = $0; sub(/^name *= *"/, "", name); sub(/".*/, "", name) }
+    g && /^source *=/ {
+        path = "."
+        if (match($0, /subpath *= *"[^"]*"/)) {
+            path = substr($0, RSTART, RLENGTH)
+            sub(/^subpath *= *"/, "", path); sub(/"$/, "", path)
+        }
+        print name, path
+    }
+' "$languages")
+
 MITOS_CONFIG_DIR="$tmp" ms --grammar build

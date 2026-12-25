@@ -1,0 +1,54 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+#
+# [tool.uv]
+# exclude-newer = "7 days"
+# ///
+"""Run Cinch's language server for mitos.
+
+The server's reply to `initialize` has `"codeLensProvider": true`. The protocol
+wants an object there, and mitos rejects the whole reply. This changes it to
+`{}`, padded to the same length, and passes everything else through untouched.
+
+Delete this, and point mitos/languages.toml at `cinch-nightly lsp`, once
+`ms --health cinch` accepts that.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import sys
+
+REPLY = re.compile(rb'("codeLensProvider"\s*:\s*)true')
+
+
+def main() -> int:
+    server = subprocess.Popen(
+        ["cinch-nightly", "lsp"], stdout=subprocess.PIPE, bufsize=0
+    )
+    assert server.stdout
+    header = b""
+    while not header.endswith(b"\r\n\r\n"):
+        byte = server.stdout.read(1)
+        if not byte:
+            return server.wait()
+        header += byte
+    length = re.search(rb"(?i)content-length: *(\d+)", header)
+    assert length, f"no Content-Length in {header!r}"
+    body = b""
+    while len(body) < int(length[1]):
+        body += server.stdout.read(int(length[1]) - len(body))
+    sys.stdout.buffer.write(header + REPLY.sub(rb"\1{}  ", body))
+    sys.stdout.buffer.flush()
+    while chunk := os.read(server.stdout.fileno(), 65536):
+        sys.stdout.buffer.write(chunk)
+        sys.stdout.buffer.flush()
+    return server.wait()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
