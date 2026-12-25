@@ -302,7 +302,7 @@ language-servers = [{ name = "cinch", except-features = [
 # doesn't carry src/parser.c, so bin/mitos-grammars generates it.
 [[grammar]]
 name = "cinch"
-source = { git = "https://github.com/benswift/cinch", rev = "681bf3e29747807b036b9f3a115a0322f2f540ef", subpath = "tooling/tree-sitter-cinch" }
+source = { git = "https://github.com/benswift/cinch", rev = "005bee27cca5a639669838642ab7f48d4a72d552", subpath = "tooling/tree-sitter-cinch" }
 
 [[grammar]]
 name = "extempore"
