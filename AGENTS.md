@@ -21,10 +21,10 @@ repeat what the scripts already document.
 
 ## Key commands
 
-- `dotfiles` --- `update`, `apply`, `link`, `jobs`, `pause`, `doctor` and the rest
-  (`bin/dotfiles`'s header says what each does). `dotfiles settings` lists keys
-  a machine's merged agent settings hold beyond the repo's layers, to promote
-  into one
+- `dotfiles` --- `update`, `apply`, `link`, `jobs`, `pause`, `doctor` and the
+  rest (`bin/dotfiles`'s header says what each does). `dotfiles settings` lists
+  keys a machine's merged agent settings hold beyond the repo's layers, to
+  promote into one
 - `sysup` --- upgrade the system's packages, mise and its tools, then
   `dotfiles update`; watson runs it weekly
 - `./install.sh` --- bootstrap a new machine (also works via curl)
@@ -176,8 +176,8 @@ in the vault's `workflows/`, among them `health` (the job health check,
 header lists them); a caller keeps no debounce of its own. It needs the engine's
 `wiz add -once`.
 
-`bin/wiz-build` builds the wiz engine and wiz-tui (`ww`, the task list) from
-source; `wiz-tui/config.toml` holds its views.
+`bin/wiz-build` builds the wiz engine and wiz-tui (`ww`, which shows tasks and
+mail) from source; the overlay's `wiz-tui/config.toml` holds its views.
 
 yazi's plugin dir is owned by `ya pkg`, which is why `yazi/` configs are
 symlinked file-by-file rather than as a directory.

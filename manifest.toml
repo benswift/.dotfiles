@@ -47,7 +47,6 @@
 # tools
 "~/.config/mise/config.toml" = "mise/config.toml"
 "~/.config/rex/init.lua" = "rex/init.lua"
-"~/.config/wiz-tui/config.toml" = "wiz-tui/config.toml"
 # yazi: file by file, because ~/.config/yazi/plugins is owned by `ya pkg`,
 # which also rewrites package.toml to record each plugin's rev and hash
 "~/.config/yazi/yazi.toml" = "yazi/yazi.toml"
