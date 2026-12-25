@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["httpx", "typer"]
+# dependencies = ["httpx2", "typer"]
 #
 # [tool.uv]
 # exclude-newer = "7 days"
@@ -13,7 +13,7 @@ benswift-writer read-through first --- every call here costs money, billed per
 word.
 
 Talks to the REST API directly rather than through pangram-sdk, which is a thin
-wrapper over three endpoints and would drag `requests` in beside httpx. The
+wrapper over three endpoints and would drag `requests` in beside httpx2. The
 contract: POST /task returns a task_id, GET /task/{id} is polled until `stage`
 reaches STAGE_SUCCESS or STAGE_FAILED, and auth is an `x-api-key` header.
 
@@ -36,7 +36,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Annotated, Any
 
-import httpx
+import httpx2
 import typer
 
 API = "https://text.external-api.pangram.com"
@@ -68,7 +68,9 @@ def api_key() -> str:
     return key
 
 
-def call(client: httpx.Client, method: str, path: str, **kwargs: Any) -> dict[str, Any]:
+def call(
+    client: httpx2.Client, method: str, path: str, **kwargs: Any
+) -> dict[str, Any]:
     """One API request, with the failures worth naming spelled out."""
     response = client.request(method, f"{API}{path}", **kwargs)
     if response.status_code == 402:
@@ -86,7 +88,7 @@ def call(client: httpx.Client, method: str, path: str, **kwargs: Any) -> dict[st
     return payload
 
 
-def list_models(client: httpx.Client) -> list[str]:
+def list_models(client: httpx2.Client) -> list[str]:
     models = call(client, "GET", "/models").get("models")
     if not isinstance(models, list):
         raise PangramError(f"invalid model catalogue: {models!r}")
@@ -94,7 +96,7 @@ def list_models(client: httpx.Client) -> list[str]:
 
 
 def predict(
-    client: httpx.Client,
+    client: httpx2.Client,
     text: str,
     *,
     model: str,
@@ -251,7 +253,7 @@ def main(
 ) -> None:
     try:
         if list_models_only:
-            with httpx.Client(
+            with httpx2.Client(
                 headers={"x-api-key": api_key()}, timeout=HTTP_TIMEOUT_SECONDS
             ) as client:
                 for name in list_models(client):
@@ -267,7 +269,7 @@ def main(
 
         payload: list[dict[str, Any]] = []
         flagged = False
-        with httpx.Client(
+        with httpx2.Client(
             headers={"x-api-key": api_key()}, timeout=HTTP_TIMEOUT_SECONDS
         ) as client:
             for label, text in sources:
@@ -297,7 +299,7 @@ def main(
 
         if as_json:
             print(json.dumps(payload, indent=2))
-    except (OSError, ValueError, PangramError, httpx.HTTPError) as error:
+    except (OSError, ValueError, PangramError, httpx2.HTTPError) as error:
         print(f"pangram: {error}", file=sys.stderr)
         raise typer.Exit(2) from error
 

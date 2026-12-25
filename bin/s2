@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.12,<3.14"
-# dependencies = ["httpx", "typer"]
+# dependencies = ["httpx2", "typer"]
 #
 # [tool.uv]
 # exclude-newer = "7 days"
@@ -18,9 +18,9 @@ import os
 import sys
 from typing import Annotated
 
-import httpx
+import httpx2
 import typer
-from httpx import HTTPStatusError
+from httpx2 import HTTPStatusError
 
 BASE = "https://api.semanticscholar.org/graph/v1"
 FIELDS = "title,year,citationCount,authors,venue,externalIds,url"
@@ -28,15 +28,15 @@ FIELDS = "title,year,citationCount,authors,venue,externalIds,url"
 app = typer.Typer(help="Semantic Scholar CLI")
 
 
-def client() -> httpx.Client:
+def client() -> httpx2.Client:
     headers = {}
     key = os.environ.get("S2_API_KEY")
     if key:
         headers["x-api-key"] = key
-    return httpx.Client(base_url=BASE, headers=headers, timeout=30)
+    return httpx2.Client(base_url=BASE, headers=headers, timeout=30)
 
 
-def api_get(c: httpx.Client, path: str, params: dict) -> dict:
+def api_get(c: httpx2.Client, path: str, params: dict) -> dict:
     r = c.get(path, params=params)
     try:
         r.raise_for_status()

@@ -69,7 +69,7 @@ jobs:
         # private repo, so their integration suites stay local.
         run: >-
           uv run --no-project --with pytest --with pytest-xdist --with lxml
-          --with typer --with pyyaml --with httpx
+          --with typer --with pyyaml --with httpx2
           --with-editable lib/vault-mirror
           python -m pytest tests -n 2 -q
           --ignore=tests/test_mitos.py

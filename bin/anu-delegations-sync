@@ -74,7 +74,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
-import httpx
+import httpx2
 import pdfplumber
 import typer
 from bs4 import BeautifulSoup, Tag
@@ -188,7 +188,7 @@ class Delegation:
 # Fetching --------------------------------------------------------------------
 
 
-def unknown_title(response: httpx.Response) -> bool:
+def unknown_title(response: httpx2.Response) -> bool:
     """The Register doesn't know the ID: a 404, or the 400 it gives an ID that
     names nothing."""
     return response.status_code == 404 or (

@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["beautifulsoup4", "httpx", "lxml", "typer", "vault-mirror"]
+# dependencies = ["beautifulsoup4", "httpx2", "lxml", "typer", "vault-mirror"]
 #
 # [tool.uv.sources]
 # vault-mirror = { path = "../lib/vault-mirror", editable = true }
@@ -49,7 +49,7 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import unquote, urljoin, urlparse
 
-import httpx
+import httpx2
 import typer
 from bs4 import BeautifulSoup, Tag
 from vault_mirror import (
@@ -287,7 +287,7 @@ def main(
     typer.echo(f"{len(docs)} documents: {written} files written, {removed} removed")
     try:
         index = dated(fetch, HANDBOOK_INDEX, ".html")[0].decode(errors="replace")
-    except httpx.HTTPError as e:
+    except httpx2.HTTPError as e:
         typer.echo(
             f"handbook index not read, so other handbooks unchecked: {e}", err=True
         )

@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.12,<3.14"
-# dependencies = ["httpx", "typer", "pillow>=11.3"]
+# dependencies = ["httpx2", "typer", "pillow>=11.3"]
 #
 # [tool.uv]
 # exclude-newer = "7 days"
@@ -42,7 +42,7 @@ from pathlib import Path
 from typing import Annotated, Any, NoReturn
 from urllib.parse import urlparse
 
-import httpx
+import httpx2
 import typer
 from PIL import Image
 
@@ -87,7 +87,7 @@ def slugify(text: str, max_words: int = 6) -> str:
 API_BASE = "https://api.replicate.com/v1"
 # Each request is short (the create call waits at most PREFER_WAIT seconds, then
 # the prediction is polled), so this only has to outlast that wait.
-HTTP_TIMEOUT = httpx.Timeout(120.0, connect=10.0)
+HTTP_TIMEOUT = httpx2.Timeout(120.0, connect=10.0)
 PREFER_WAIT = 60
 POLL_INTERVAL = 3
 # A busy model can sit queued for many minutes before it starts; waiting is
@@ -101,7 +101,7 @@ class ReplicateError(Exception):
 
 
 def run_prediction(
-    http: httpx.Client, model_ref: str, model_input: dict[str, Any]
+    http: httpx2.Client, model_ref: str, model_input: dict[str, Any]
 ) -> Any:
     """Create a prediction on an official model and poll it to completion.
 
@@ -138,7 +138,7 @@ def download_image(url: str, target_dir: Path, base_name: str) -> Path:
     if ext == ".jpeg" or ext not in (".jpg", ".png", ".webp", ".svg"):
         ext = ".jpg"
     target_path = target_dir / f"{base_name}{ext}"
-    response = httpx.get(url, timeout=HTTP_TIMEOUT, follow_redirects=True)
+    response = httpx2.get(url, timeout=HTTP_TIMEOUT, follow_redirects=True)
     response.raise_for_status()
     target_path.write_bytes(response.content)
     return target_path
@@ -305,7 +305,7 @@ DEFAULT_FALLBACKS = {
 def is_transient(exc: Exception) -> bool:
     # A timeout usually means the model is queued behind a backlog, not that
     # anything is wrong with the request.
-    if isinstance(exc, httpx.TimeoutException):
+    if isinstance(exc, httpx2.TimeoutException):
         return True
     message = str(exc).lower()
     return any(marker in message for marker in TRANSIENT_MARKERS)
@@ -316,7 +316,7 @@ def generate_image(
     prompt: str,
     target_dir: Path,
     base_name: str,
-    http: httpx.Client,
+    http: httpx2.Client,
     aspect_ratio: str,
     resolution: str,
     output_format: str,
@@ -341,7 +341,7 @@ def generate_image(
         try:
             output = run_prediction(http, MODELS[model], model_input)
             break
-        except (ReplicateError, httpx.HTTPError) as e:
+        except (ReplicateError, httpx2.HTTPError) as e:
             if attempt == retries or not is_transient(e):
                 raise
             delay = RETRY_BASE_DELAY * 2**attempt
@@ -468,7 +468,7 @@ def _main_impl(
         target_dir = output_dir / timestamp
     target_dir.mkdir(parents=True, exist_ok=True)
 
-    http = httpx.Client(
+    http = httpx2.Client(
         base_url=API_BASE,
         headers={"Authorization": f"Bearer {api_token}"},
         timeout=HTTP_TIMEOUT,
@@ -514,7 +514,7 @@ def _main_impl(
 
     try:
         downloaded_path = generate(model)
-    except (ReplicateError, httpx.HTTPError) as e:
+    except (ReplicateError, httpx2.HTTPError) as e:
         if not fallback_model or not is_transient(e):
             raise
         warn(f"{e}\n{model} is unavailable; falling back to {fallback_model}")
@@ -551,7 +551,7 @@ if __name__ == "__main__":
         error_exit(f"File not found: {e}")
     except OSError as e:
         error_exit(f"File operation failed: {e}")
-    except httpx.HTTPError as e:
+    except httpx2.HTTPError as e:
         error_exit(f"HTTP request failed: {e}")
     except ReplicateError as e:
         error_exit(f"Replicate API error: {e}")

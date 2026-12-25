@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-import httpx
+import httpx2
 import yaml
 
 # Text --------------------------------------------------------------------------
@@ -255,7 +255,7 @@ class Fetched:
     headers: dict[str, str] = field(default_factory=dict)  # lower-case names
 
 
-def not_found(response: httpx.Response) -> bool:
+def not_found(response: httpx2.Response) -> bool:
     return response.status_code == 404
 
 
@@ -333,24 +333,24 @@ class Fetcher:
         *,
         backoff: Sequence[float] = BACKOFF,
         sleep: Callable[[float], None] = time.sleep,
-        transport: httpx.BaseTransport | None = None,
+        transport: httpx2.BaseTransport | None = None,
     ) -> None:
         self.cache = Cache(cache)
         self.delay = delay
         self.backoff = backoff
         self.sleep = sleep
-        self.client = httpx.Client(
+        self.client = httpx2.Client(
             headers={"User-Agent": agent},
             follow_redirects=True,
             timeout=timeout,
             transport=transport,
         )
 
-    def request(self, url: str) -> httpx.Response:
+    def request(self, url: str) -> httpx2.Response:
         for pause in self.backoff:
             try:
                 response = self.client.get(url)
-            except httpx.TransportError:
+            except httpx2.TransportError:
                 pass
             else:
                 if response.status_code != 429 and response.status_code < 500:
@@ -363,7 +363,7 @@ class Fetcher:
         url: str,
         key: str,
         headers: Sequence[str] = (),
-        absent: Callable[[httpx.Response], bool] = not_found,
+        absent: Callable[[httpx2.Response], bool] = not_found,
     ) -> Fetched | None:
         """The response for `url` with the response `headers` named, or None
         where `absent` says the source has nothing (by default, a 404). Any
@@ -385,7 +385,7 @@ class Fetcher:
         url: str,
         key: str,
         headers: Sequence[str],
-        absent: Callable[[httpx.Response], bool] | None,
+        absent: Callable[[httpx2.Response], bool] | None,
     ) -> Fetched | None:
         def produce() -> Fetched | None:
             self.sleep(self.delay)

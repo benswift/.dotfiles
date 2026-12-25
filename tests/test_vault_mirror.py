@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 from urllib.parse import quote
 
-import httpx
+import httpx2
 import pytest
 from vault_mirror import (
     Fetcher,
@@ -121,7 +121,7 @@ def test_lines_lose_trailing_space_and_runs_of_blank_lines() -> None:
 
 
 def fetcher(
-    handler: httpx.MockTransport, cache: Path | None = None
+    handler: httpx2.MockTransport, cache: Path | None = None
 ) -> tuple[Fetcher, list[float]]:
     pauses: list[float] = []
     fetch = Fetcher(
@@ -136,24 +136,24 @@ def fetcher(
 
 
 def serve(
-    *responses: httpx.Response | Exception,
-) -> tuple[httpx.MockTransport, list[str]]:
+    *responses: httpx2.Response | Exception,
+) -> tuple[httpx2.MockTransport, list[str]]:
     queue = list(responses)
     seen: list[str] = []
 
-    def handle(request: httpx.Request) -> httpx.Response:
+    def handle(request: httpx2.Request) -> httpx2.Response:
         seen.append(str(request.url))
         reply = queue.pop(0)
         if isinstance(reply, Exception):
             raise reply
         return reply
 
-    return httpx.MockTransport(handle), seen
+    return httpx2.MockTransport(handle), seen
 
 
 def test_a_503_is_repeated_after_a_pause_until_it_succeeds() -> None:
     transport, seen = serve(
-        httpx.Response(503), httpx.Response(429), httpx.Response(200, content=b"ok")
+        httpx2.Response(503), httpx2.Response(429), httpx2.Response(200, content=b"ok")
     )
     fetch, pauses = fetcher(transport)
 
@@ -163,43 +163,45 @@ def test_a_503_is_repeated_after_a_pause_until_it_succeeds() -> None:
 
 
 def test_a_dropped_connection_is_repeated() -> None:
-    transport, _ = serve(httpx.ReadTimeout("slow"), httpx.Response(200, content=b"ok"))
+    transport, _ = serve(
+        httpx2.ReadTimeout("slow"), httpx2.Response(200, content=b"ok")
+    )
     fetch, _ = fetcher(transport)
 
     assert fetch.get("https://example.edu/a", "a") == b"ok"
 
 
 def test_a_persistent_503_raises_after_the_last_repeat() -> None:
-    transport, seen = serve(*[httpx.Response(503)] * 3)
+    transport, seen = serve(*[httpx2.Response(503)] * 3)
     fetch, _ = fetcher(transport)
 
-    with pytest.raises(httpx.HTTPStatusError):
+    with pytest.raises(httpx2.HTTPStatusError):
         fetch.get("https://example.edu/a", "a")
     assert len(seen) == 3
 
 
 def test_a_persistent_timeout_raises() -> None:
-    transport, _ = serve(*[httpx.ReadTimeout("slow")] * 3)
+    transport, _ = serve(*[httpx2.ReadTimeout("slow")] * 3)
     fetch, _ = fetcher(transport)
 
-    with pytest.raises(httpx.ReadTimeout):
+    with pytest.raises(httpx2.ReadTimeout):
         fetch.get("https://example.edu/a", "a")
 
 
 def test_a_404_is_not_repeated_and_raises_unless_the_caller_accepts_it() -> None:
-    transport, seen = serve(httpx.Response(404), httpx.Response(404))
+    transport, seen = serve(httpx2.Response(404), httpx2.Response(404))
     fetch, _ = fetcher(transport)
 
     assert fetch.find("https://example.edu/a", "a") is None
-    with pytest.raises(httpx.HTTPStatusError):
+    with pytest.raises(httpx2.HTTPStatusError):
         fetch.get("https://example.edu/b", "b")
     assert len(seen) == 2
 
 
 def test_responses_are_read_from_the_cache_the_second_time(tmp_path: Path) -> None:
     transport, seen = serve(
-        httpx.Response(200, content=b"body", headers={"Last-Modified": "x"}),
-        httpx.Response(404),
+        httpx2.Response(200, content=b"body", headers={"Last-Modified": "x"}),
+        httpx2.Response(404),
     )
     fetch, _ = fetcher(transport, tmp_path)
 
@@ -217,7 +219,7 @@ def test_responses_are_read_from_the_cache_the_second_time(tmp_path: Path) -> No
 def test_a_cached_body_without_its_headers_is_fetched_again(tmp_path: Path) -> None:
     (tmp_path / "a").write_bytes(b"half written")
     transport, seen = serve(
-        httpx.Response(200, content=b"whole", headers={"Content-Type": "text/x"})
+        httpx2.Response(200, content=b"whole", headers={"Content-Type": "text/x"})
     )
     fetch, _ = fetcher(transport, tmp_path)
 

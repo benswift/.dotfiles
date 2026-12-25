@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["httpx>=0.28", "typer>=0.15"]
+# dependencies = ["httpx2>=2.18", "typer>=0.15"]
 #
 # [tool.uv]
 # exclude-newer = "7 days"
@@ -109,7 +109,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import Annotated, NoReturn
 
-import httpx
+import httpx2
 import typer
 
 IMAGE_URL = os.environ.get(
@@ -183,7 +183,7 @@ def published_sha(listing: str, name: str) -> str | None:
     """The checksum a `sha256sum` listing gives for the name."""
     rows = (
         line.split()
-        for line in httpx.get(listing, follow_redirects=True)
+        for line in httpx2.get(listing, follow_redirects=True)
         .raise_for_status()
         .text.splitlines()
     )
@@ -204,7 +204,7 @@ def fetch_verified(url: str, dest: Path, sha: str) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
     partial = dest.with_name(f"{dest.name}.partial")
     with (
-        httpx.stream("GET", url, follow_redirects=True, timeout=60) as response,
+        httpx2.stream("GET", url, follow_redirects=True, timeout=60) as response,
         partial.open("wb") as file,
     ):
         response.raise_for_status()
@@ -223,7 +223,7 @@ def fetch_image() -> Path:
     """Raspberry Pi OS, compressed: flashing decompresses on the fly. IMAGE_URL
     is the "latest" redirect, resolved so the cache is keyed by the release's
     filename and a new release is a new download."""
-    resolved = str(httpx.head(IMAGE_URL, follow_redirects=True).raise_for_status().url)
+    resolved = str(httpx2.head(IMAGE_URL, follow_redirects=True).raise_for_status().url)
     name = resolved.rsplit("/", 1)[-1]
     sha = published_sha(f"{resolved}.sha256", name)
     if not sha:
@@ -328,17 +328,17 @@ def boot_partition(device: str) -> str:
 # Tailscale API, through the OAuth client.
 
 
-def ts_client() -> httpx.Client:
+def ts_client() -> httpx2.Client:
     credentials = {
         "client_id": os.environ["TS_OAUTH_CLIENT_ID"],
         "client_secret": os.environ["TS_OAUTH_CLIENT_SECRET"],
     }
-    token = httpx.post(f"{TS_API}/oauth/token", data=credentials).raise_for_status()
+    token = httpx2.post(f"{TS_API}/oauth/token", data=credentials).raise_for_status()
     bearer = {"Authorization": f"Bearer {token.json()['access_token']}"}
-    return httpx.Client(base_url=TS_API, headers=bearer, timeout=30)
+    return httpx2.Client(base_url=TS_API, headers=bearer, timeout=30)
 
 
-def ts_mint_authkey(ts: httpx.Client, tags: list[str], hostname: str) -> str:
+def ts_mint_authkey(ts: httpx2.Client, tags: list[str], hostname: str) -> str:
     """Single-use, preauthorized, tagged; a week to get the kiosk booted."""
     create = {
         "reusable": False,
@@ -354,7 +354,7 @@ def ts_mint_authkey(ts: httpx.Client, tags: list[str], hostname: str) -> str:
     return ts.post("/tailnet/-/keys", json=body).raise_for_status().json()["key"]
 
 
-def ts_remove_stale_nodes(ts: httpx.Client, tags: list[str], hostname: str) -> None:
+def ts_remove_stale_nodes(ts: httpx2.Client, tags: list[str], hostname: str) -> None:
     """The kiosk's previous incarnation would otherwise keep the name, and the
     new node would join as <hostname>-1. Only nodes carrying one of the
     kiosk's tags are touched, so a same-named personal machine is safe."""
@@ -366,18 +366,18 @@ def ts_remove_stale_nodes(ts: httpx.Client, tags: list[str], hostname: str) -> N
             ts.delete(f"/device/{device['id']}").raise_for_status()
 
 
-def mint_tailscale_key(values: dict[str, str], tags: list[str]) -> httpx.Client | None:
+def mint_tailscale_key(values: dict[str, str], tags: list[str]) -> httpx2.Client | None:
     """With tags, put a freshly minted key in the values and return the client
     that minted it."""
     if not tags:
         return None
     try:
         ts = ts_client()
-    except httpx.HTTPError as error:
+    except httpx2.HTTPError as error:
         die(f"Tailscale OAuth token request failed ({error})")
     try:
         values["tailscale_key"] = ts_mint_authkey(ts, tags, values["hostname"])
-    except httpx.HTTPError as error:
+    except httpx2.HTTPError as error:
         die(
             f"Tailscale auth key mint failed (does the OAuth client own "
             f"{','.join(tags)}?) ({error})"

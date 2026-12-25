@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["pytest", "pytest-xdist", "pyyaml", "httpx", "typer"]
+# dependencies = ["pytest", "pytest-xdist", "pyyaml", "httpx2", "typer"]
 # ///
 """Check generated kiosk security settings without flashing or network access."""
 
@@ -27,7 +27,7 @@ from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from types import ModuleType
 
-import httpx
+import httpx2
 import pytest
 import yaml
 
@@ -504,19 +504,19 @@ def load_kiosk() -> ModuleType:
     return module
 
 
-def tailscale(handler) -> httpx.Client:
+def tailscale(handler) -> httpx2.Client:
     """A client whose every request the handler answers, in place of the API."""
-    return httpx.Client(
-        base_url="https://api.invalid/api/v2", transport=httpx.MockTransport(handler)
+    return httpx2.Client(
+        base_url="https://api.invalid/api/v2", transport=httpx2.MockTransport(handler)
     )
 
 
 def test_minted_tailscale_key_is_single_use_and_tagged() -> None:
-    asked: list[httpx.Request] = []
+    asked: list[httpx2.Request] = []
 
-    def api(request: httpx.Request) -> httpx.Response:
+    def api(request: httpx2.Request) -> httpx2.Response:
         asked.append(request)
-        return httpx.Response(200, json={"key": "tskey-auth-minted"})
+        return httpx2.Response(200, json={"key": "tskey-auth-minted"})
 
     key = load_kiosk().ts_mint_authkey(
         tailscale(api), ["tag:signage", "tag:lobby"], "lobby-1"
@@ -545,12 +545,12 @@ def test_only_same_named_nodes_with_the_kiosks_tags_are_removed() -> None:
     ]
     deleted: list[str] = []
 
-    def api(request: httpx.Request) -> httpx.Response:
+    def api(request: httpx2.Request) -> httpx2.Response:
         if request.method == "DELETE":
             deleted.append(request.url.path)
-            return httpx.Response(200)
+            return httpx2.Response(200)
         assert request.url.path == "/api/v2/tailnet/-/devices"
-        return httpx.Response(200, json={"devices": devices})
+        return httpx2.Response(200, json={"devices": devices})
 
     load_kiosk().ts_remove_stale_nodes(
         tailscale(api), ["tag:signage", "tag:lobby"], "lobby-1"
