@@ -144,7 +144,7 @@ pattern and rule syntax.
   or the mise.run installer on GitLab)
 - **Python**: _always_ use `uv`, Python 3.12+ with type hints, fail fast (let
   exceptions bubble, no bare `except`). Prefer polars over pandas,
-  pydantic/sqlmodel for validation, httpx over requests, typer for CLIs, loguru
+  pydantic/sqlmodel for validation, httpx2 over requests, typer for CLIs, loguru
   for logging, pathlib over os.path, pytest with parallel execution
 - **Elixir/Phoenix**: read the usage_rules, use Ash declarative resources,
   Phoenix LiveView, use generators, PhoenixTest syntax
