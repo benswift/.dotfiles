@@ -85,7 +85,7 @@ LAUNCHD_PREFIXES = ("com.benswift", "com.xwmx")
 # watson knows only the lx vault, whose automation it runs.
 VAULTS = {"watson": ("lx",)}
 DEFAULT_VAULTS = ("anu", "ben", "hdr", "lx", "queritas")
-OPTIONAL_TOOLS = ("mu", "mbsync", "msmtp", "rclone", "fzf", "mosh")
+OPTIONAL_TOOLS = ("postie", "mbsync", "msmtp", "rclone", "fzf", "mosh")
 # bin/oncall pages with these two, and a page it can't send is only logged.
 PAGING_SECRETS = ("PUSHOVER_TOKEN", "PUSHOVER_USER_KEY")
 

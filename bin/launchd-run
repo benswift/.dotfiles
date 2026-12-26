@@ -9,7 +9,7 @@
 #
 # PATH      launchd hands a job only what its plist spells out, so it is set
 #           here once: dotfiles bin, ~/.local/bin (uv tools, wiz), mise
-#           shims (rclone), homebrew (mbsync, mu, timeout) and the system
+#           shims (postie, rclone), homebrew (mbsync, timeout) and the system
 #           dirs (nc, route, hdiutil).
 # Header    a dated line per run; launchd's log redirection adds none.
 # Timeout   -t caps the wall clock (default 30 min). Without it a run that
