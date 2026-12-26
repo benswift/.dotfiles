@@ -228,8 +228,13 @@ exception --- runner-agnostic, so an unattended caller need not know its runner.
 hourly (systemd timer there; on macOS a step of the push-to-weddle launchd job).
 `bin/ingest-claude-logs` summarises them into `~/claude-logs/analytics.db` and
 fails when a host goes quiet, so weddle's ingester is every other host's alarm.
-`bin/claude-find-session` searches the indexed sessions' prompts. The headers
-have the detail.
+`bin/claude-find-session` searches what Ben typed in them, with
+[hansard](https://github.com/benswift/hansard) on weddle (`mise run install` in
+its checkout). The headers have the detail.
+
+`analytics.db` holds no message content, so it can be shown to others. hansard's
+index, `~/.cache/hansard/index.db`, holds everything Ben typed, so never show or
+copy it.
 
 ### Per-agent notes
 

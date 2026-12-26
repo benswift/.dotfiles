@@ -25,7 +25,6 @@ extend-include = [
   "bin/check-skill-yaml",
   "bin/cinch-lsp",
   "bin/ci-sweep",
-  "bin/claude-find-session",
   "bin/claude-git-guard",
   "bin/dotfiles",
   "bin/hud",
