@@ -64,9 +64,11 @@ rclone = "latest"
 # The private overlay's backups. Pinned, not latest: every host reads and
 # writes the same repo, so a new release should land deliberately.
 restic = "0.19.1"
-# My mail search, which the private overlay's mail commands run. Pinned because
-# "latest" would hold a release back for minimum_release_age.
-"github:benswift/postie" = "0.1.0"
+# My own programs, pinned because "latest" would hold a release back for
+# minimum_release_age. The private overlay's mail commands run postie, and
+# claude-find-session runs hansard on weddle, where the logs are.
+"github:benswift/postie" = "0.2.0"
+"github:benswift/hansard" = { version = "0.1.0", os = ["linux"] }
 # mergiraf's releases are on Codeberg, which mise's forgejo backend reads.
 "forgejo:mergiraf/mergiraf" = "latest"
 oxipng = "latest"
