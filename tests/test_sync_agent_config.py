@@ -39,6 +39,7 @@ SETTINGS = {
 INSTALLED = [
     {"id": "ben@ben", "scope": "user"},
     {"id": "off@ben", "scope": "project"},
+    {"id": "theirs@builtin", "scope": "user"},
 ]
 # Records its arguments, lists INSTALLED, and fails any call that names a
 # word in the `failing` file beside it.
@@ -125,7 +126,7 @@ def test_adds_each_marketplace_and_installs_the_enabled_plugins(
     ]
 
 
-def test_update_pulls_marketplaces_and_updates_every_installed_plugin(
+def test_update_pulls_marketplaces_and_updates_all_but_the_builtin_plugins(
     machine: Machine,
 ) -> None:
     machine.run("--update-claude")

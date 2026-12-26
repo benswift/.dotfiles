@@ -90,7 +90,8 @@ def marketplace_spec(source: dict[str, str]) -> str:
 def update_plugins() -> None:
     """Update every installed plugin, enabled or not. A disabled one is still
     installed, and pinning it to an old version just hides the skew until the
-    day it's enabled; updating it changes no session."""
+    day it's enabled; updating it changes no session. The built-in ones come
+    with Claude Code, which updates them itself."""
     listed = subprocess.run(
         ["claude", "plugin", "list", "--json"],
         capture_output=True,
@@ -100,7 +101,11 @@ def update_plugins() -> None:
     if listed.returncode != 0:
         warn("couldn't list installed Claude plugins")
         return
-    plugins = [(p["id"], p["scope"]) for p in json.loads(listed.stdout)]
+    plugins = [
+        (p["id"], p["scope"])
+        for p in json.loads(listed.stdout)
+        if not p["id"].endswith("@builtin")
+    ]
 
     def update(plugin: tuple[str, str]) -> str | None:
         return claude("plugin", "update", "--scope", plugin[1], plugin[0])
