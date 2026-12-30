@@ -116,7 +116,9 @@ when a page needs me (sign-in, MFA, CAPTCHA) or a login I already have, use
 `daysy-browser <session> <command>`: agent-browser against a Chrome on daysy
 that keeps its logins (`-h` for options). Run its `show`, tell me what to do in
 that window, then carry on from here; `close` the session when done. Don't open
-my banking or personal email in it.
+my banking or personal email in it. For an ANU sign-in while I'm on my phone,
+run `anu-sign-in <session> <url>` on weddle instead: it gives me a link where I
+type my password and code (`--help` for the rest).
 
 ### Other tools
 
