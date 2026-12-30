@@ -25,13 +25,14 @@ index no longer lists. Nobody edits these records by hand; the next run would
 overwrite the edit. It doesn't validate: `anu-policy-sync` runs it after the
 syncs it links to, then validates the vault once.
 
-The body is the page's own text, converted to Markdown with pandoc. A form,
-or any document whose page carries no text, takes its body from the original
-file (`pdftotext -layout` for a PDF, pandoc for Word), and keeps that original
-in files/<folder>/ beside the record, named after it. Links to another library
-document, its PDF or its download become wiki links to its record, with the
-link text as the alias; a link to a document the index doesn't list stays a
-URL. Outlook safelinks are unwrapped and links within a page dropped.
+The body is the page's own text, less what ANU has struck out, converted to
+Markdown with pandoc. A form, or any document whose page carries no text, takes
+its body from the original file (`pdftotext -layout` for a PDF, pandoc for
+Word), and keeps that original in files/<folder>/ beside the record, named
+after it. Links to another library document, its PDF or its download become
+wiki links to its record, with the link text as the alias; a link to a document
+the index doesn't list stays a URL. Outlook safelinks are unwrapped and links
+within a page dropped.
 
 It also links into the vault's other mirrors as they stand (Mirrors). A link
 to a Register title, an agreement clause (by its unnumbered slug, which
@@ -119,6 +120,7 @@ PDF_HREF = re.compile(
 LIBRARY_URL = re.compile(
     r"https?://policies\.anu\.edu\.au/ppl/[^\s<>()\[\]]*[^\s<>()\[\].,;:]"
 )
+STRUCK = re.compile(r"text-decoration(-line)?\s*:[^;]*line-through", re.IGNORECASE)
 # Links into the vault's other mirrors (Mirrors below).
 REGISTER_URL = re.compile(
     r"^https?://(?:www\.)?(?:legislation|comlaw)\.gov\.au/", re.IGNORECASE
@@ -484,6 +486,14 @@ def lettered_lists(soup: BeautifulSoup) -> None:
         li.insert(0, str(li["data-marker"]))
 
 
+def drop_struck_text(soup: BeautifulSoup) -> None:
+    """Drop text shown struck out: ANU publishes some pages with edits marked."""
+    for tag in soup.find_all(["s", "strike", "del"]):
+        tag.decompose()
+    for tag in soup.find_all(style=STRUCK):
+        tag.decompose()
+
+
 def html_markdown(
     html: str,
     paths: dict[str, str],
@@ -499,6 +509,7 @@ def html_markdown(
         first_h1.decompose()
     for tag in soup.find_all(["script", "style"]):
         tag.decompose()
+    drop_struck_text(soup)
     unwrap_word_noise(soup)
     for tag in soup.find_all("o:p"):
         tag.unwrap()

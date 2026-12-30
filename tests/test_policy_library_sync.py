@@ -196,6 +196,20 @@ def test_first_sync_writes_records_links_and_originals(
     assert (vault / "files" / "forms" / "leave-application.docx").is_file()
 
 
+def test_struck_out_text_is_dropped(library: dict[str, Path]) -> None:
+    write_library(library["cache"], "Staff leave", with_form=False)
+    body = (
+        '<ol><li><span style="font-size: 12pt; text-decoration: line-through">Old '
+        '<b>words</b>.</span><span style="text-decoration: line-through"> </span>'
+        '<span style="text-decoration: none">New</span> words, <s>not</s> kept.</li></ol>'
+    )
+    html = page("ANUP_000002", "Procedure", "Staff leave", body)
+    (library["cache"] / "html" / "ANUP_000002.html").write_text(html)
+    sync(library)
+    record = (library["vault"] / "procedures" / "staff-leave.md").read_text()
+    assert record.endswith("---\n\n1.  New words, kept.\n"), record
+
+
 def test_unchanged_library_writes_nothing(library: dict[str, Path]) -> None:
     write_library(library["cache"], "Staff leave", with_form=True)
     sync(library)
