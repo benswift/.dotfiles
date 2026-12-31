@@ -122,10 +122,10 @@ type my password and code (`--help` for the rest).
 
 ### Other tools
 
-The `FLY_API_TOKEN` in my mise env reaches only the
-`comp4020-agentic-coding-studio` Fly org (the course's automation needs it). For
-my `personal` or `anu-school-of-cybernetics` orgs, run
-`env -u FLY_API_TOKEN fly ... -o <slug>` so my own login applies.
+`fly` uses my own login, which reaches the `personal`,
+`anu-school-of-cybernetics` and `comp4020-agentic-coding-studio` orgs. Under
+`~/projects/comp4020` a `FLY_API_TOKEN` replaces it and reaches only the
+course's org.
 
 To show me a file, run `ms-rex FILE[:LINE]`: it opens mitos in a split beside
 your Rex pane.
@@ -223,8 +223,16 @@ to commit the reflow separately.
 ### Security
 
 Never put raw credentials, passwords, API keys, or tokens in code or config
-files. Keep secrets in an untracked mise env block --- an `[env]` table in
-`~/.config/mise/config.local.toml`, which mise exports into every shell ---
-never inline in a tracked file. A gitignored `.env`/`.envrc`/`mise.local.toml`
-inside a project works too. Warn if you encounter raw credentials during
-modifications and don't commit files that likely contain secrets.
+files. My API keys are encrypted SOPS files in `~/.dotfiles/private/secrets/`,
+one per service, which mise decrypts into the environment: a few everywhere, the
+rest only in a project whose `mise.toml` lists them.
+`~/.dotfiles/private/AGENTS.md` says how to add, change or move one. Ask me
+before giving a project a key it doesn't have, and never print one. A gitignored
+`.env`/`.envrc`/`mise.local.toml` inside a project works too, for a secret only
+it uses. Warn if you encounter raw credentials during modifications and don't
+commit files that likely contain secrets.
+
+For new keys and encryption, follow NIST's
+[algorithm transitions](https://csrc.nist.gov/projects/crypto-transitions): use
+ML-KEM and ML-DSA where the tool has them, and tell me where it doesn't. Curves
+under 384 bits (X25519, Ed25519, P-256) are deprecated.
