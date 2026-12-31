@@ -3,8 +3,8 @@
 # Reads message from stdin or --message. Title from --title.
 # Optional --priority and --url.
 #
-# Credentials: PUSHOVER_TOKEN and PUSHOVER_USER_KEY env vars, typically
-# declared in an untracked [env] block in ~/.config/mise/config.local.toml.
+# Credentials: PUSHOVER_TOKEN and PUSHOVER_USER_KEY env vars, which mise
+# supplies (AGENTS.md, "Secrets").
 
 set -euo pipefail
 
@@ -61,7 +61,7 @@ TOKEN="${PUSHOVER_TOKEN:-}"
 USER_KEY="${PUSHOVER_USER_KEY:-}"
 
 if [[ -z "$TOKEN" || -z "$USER_KEY" ]]; then
-    echo "notify-pushover: PUSHOVER_TOKEN/PUSHOVER_USER_KEY not set (add them to ~/.config/mise/config.local.toml)" >&2
+    echo "notify-pushover: PUSHOVER_TOKEN/PUSHOVER_USER_KEY not set (mise supplies them: ~/.dotfiles/AGENTS.md, Secrets)" >&2
     exit 1
 fi
 

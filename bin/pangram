@@ -21,8 +21,7 @@ A model must be named on every request --- omitting it was deprecated and
 unsupported from 30 September 2026 --- so --model defaults to "default" rather
 than sending nothing. `--list-models` shows what this key is entitled to.
 
-PANGRAM_API_KEY lives in the untracked mise env block
-(~/.config/mise/config.local.toml), never in this repo.
+PANGRAM_API_KEY comes from the mise env (AGENTS.md, "Secrets"), never this repo.
 """
 
 from __future__ import annotations
@@ -62,8 +61,8 @@ def api_key() -> str:
     key = os.environ.get("PANGRAM_API_KEY", "").strip()
     if not key:
         raise PangramError(
-            "PANGRAM_API_KEY is not set --- put it in the [env] table of"
-            " ~/.config/mise/config.local.toml"
+            "PANGRAM_API_KEY is not set --- mise supplies it"
+            " (~/.dotfiles/AGENTS.md, Secrets)"
         )
     return key
 

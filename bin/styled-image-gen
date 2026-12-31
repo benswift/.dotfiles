@@ -68,8 +68,8 @@ def get_api_token() -> str:
     token = os.environ.get("REPLICATE_API_TOKEN")
     if not token:
         raise KeyError(
-            "REPLICATE_API_TOKEN not set. Add it to an [env] block in "
-            "~/.config/mise/config.local.toml. Get a token at "
+            "REPLICATE_API_TOKEN not set. mise supplies it "
+            "(~/.dotfiles/AGENTS.md, Secrets). Get a token at "
             "https://replicate.com/account/api-tokens"
         )
     return token

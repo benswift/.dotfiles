@@ -1,6 +1,6 @@
 """Strip the test process's environment to what the tests and their tools need.
 
-The caller's shell exports every secret in the mise env, and a failing test's
+The caller's shell exports secrets from the mise env, and a failing test's
 traceback prints the env it passed to a subprocess. Trimming os.environ before
 any test module is imported, and before xdist starts its workers, keeps
 secrets out of every copy a test makes of it.

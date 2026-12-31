@@ -56,6 +56,8 @@ Notes:
     node with the same name and tag is removed once the kiosk is written.
     Only the single-use key goes on the kiosk, never the client secret.
     Tagged nodes never expire, so the kiosk stays on the tailnet.
+  - My own wifi login and Tailscale OAuth client load only with
+    MISE_ENV=kiosk, so run this from a shell started by `MISE_ENV=kiosk zsh`.
   - A watchdog timer restarts Chromium when it is showing an error page or
     a crashed renderer rather than the kiosk URL's site.
   - --output-mode pins every display to one mode (for a screen whose

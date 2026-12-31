@@ -31,10 +31,10 @@ sweep whose every call is a new finding.
 first write: for a job whose one-off failures recover by themselves.
 
 PAGE: every write pages (notify-pushover, under `mise exec` for the
-credentials in the untracked mise env), with -p's text or the body's last
-three lines; -q never pages. Pages are capped across keys, PUSH_CAP per
-PUSH_WINDOW_MIN, then one page saying so and silence for the window, since
-whole families of units fail together. A page Pushover didn't take (the network is often what failed) is
+credentials), with -p's text or the body's last three lines; -q never pages.
+Pages are capped across keys, PUSH_CAP per PUSH_WINDOW_MIN, then one page
+saying so and silence for the window, since whole families of units fail
+together. A page Pushover didn't take (the network is often what failed) is
 sent again at the key's next call, and each call after, until one goes. When
 the task can't be filed (the vault is locked or broken, or this host doesn't
 have it, as watson doesn't), the page is the only word of the failure, so it

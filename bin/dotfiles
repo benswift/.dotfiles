@@ -907,11 +907,11 @@ def check_mise_tools(machine: Machine, _desired: Desired) -> Iterator[Result]:
 
 
 def check_secrets(machine: Machine, _desired: Desired) -> Iterator[Result]:
-    # The untracked mise env is the one part of a machine's setup the repo
-    # can't supply. Only the names are looked at.
+    # The one part of a machine's setup this repo can't supply (AGENTS.md,
+    # "Secrets"). Only the names are looked at.
     env = quiet("mise", "--cd", str(machine.home), "env", "--json")
     names = json.loads(env.stdout).keys() if env.returncode == 0 else ()
-    where = "the mise env (~/.config/mise/config.local.toml)"
+    where = "the mise env (AGENTS.md, Secrets)"
     for name in PAGING_SECRETS:
         missing = f"{name} not in {where} --- job failures can't page"
         yield verdict(name in names, f"{name} set", missing)
