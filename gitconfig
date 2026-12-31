@@ -117,4 +117,5 @@
 	helper = !gh auth git-credential
 [credential "https://git.overleaf.com"]
 	helper = 
-	helper = "!f() { test \"$1\" = get && echo username=git && echo \"password=$OVERLEAF_GIT_TOKEN\"; }; f"
+	# mise has the token only under a directory whose mise.toml lists it
+	helper = "!f() { test \"$1\" = get && echo username=git && echo \"password=$(mise exec -- printenv OVERLEAF_GIT_TOKEN)\"; }; f"
