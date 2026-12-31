@@ -362,6 +362,34 @@ def test_oncall_pages_when_it_cannot_file_the_task(
     assert len(pages(tmp_path)) == 1
 
 
+def test_oncall_pages_again_when_a_recovered_key_fails_without_the_vault(
+    anu: tuple[Path, dict[str, str]], home: Path, tmp_path: Path
+) -> None:
+    """On a host without the anu vault (watson), keep forgets a key that has
+    recovered, so its next failure pages the same day."""
+    _, env = anu
+    (tmp_path / "vaults.toml").write_text("[vaults]\n")
+    env = {**env, "HOME": str(home)}
+    oncall, key = str(ROOT / "bin" / "oncall"), "wiz:watson:lx:mail"
+
+    def fail() -> int:
+        subprocess.run(
+            [oncall, "file", "-n", key, "lx:mail failed"],
+            input="Broken.",
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        return len(pages(tmp_path))
+
+    assert fail() == 1
+    run(env, oncall, "keep", "-n", "wiz:watson:", key)
+    assert fail() == 1
+    run(env, oncall, "keep", "-n", "wiz:watson:")
+    assert fail() == 2
+
+
 def test_oncall_always_pages_each_finding_onto_one_task(
     anu: tuple[Path, dict[str, str]], home: Path, tmp_path: Path
 ) -> None:

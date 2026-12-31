@@ -210,9 +210,10 @@ def clear(key: str, *, sync: bool) -> None:
 
 def keep(prefix: str, kept: list[str], *, sync: bool) -> None:
     """Clear every key under the prefix that isn't kept: those with a task
-    open, and those still counting towards -c."""
-    counting = (path.read_text().splitlines()[1:2] for path in STATE.glob("*.count"))
-    known = {key for lines in counting for key in lines}
+    open, those still counting towards -c, and those this host last wrote or
+    paged for, which are all that a host without the vault knows."""
+    held = (*STATE.glob("*.count"), *STATE.glob("*.filed"))
+    known = {key for path in held for key in path.read_text().splitlines()[1:2]}
     if has_vault():
         tasks = open_tasks(f'unit.startsWith("{prefix}")')
         known |= {task["fields"]["unit"] for task in tasks}
