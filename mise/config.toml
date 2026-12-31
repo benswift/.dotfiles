@@ -64,6 +64,9 @@ rclone = "latest"
 # The private overlay's backups. Pinned, not latest: every host reads and
 # writes the same repo, so a new release should land deliberately.
 restic = "0.19.1"
+# The API keys that mise loads are SOPS files encrypted with age, in the overlay.
+age = "latest"
+sops = "latest"
 # My own programs, pinned because "latest" would hold a release back for
 # minimum_release_age. The private overlay's mail commands run postie, and
 # claude-find-session runs hansard on weddle, where the logs are.
@@ -111,6 +114,8 @@ HEX_COOLDOWN = "3d"
 # The checkout's own mise.toml (its CI tools), so no machine has to be told to
 # trust it.
 trusted_config_paths = ["~/.dotfiles"]
+# A machine with no key for an encrypted file goes without it, silently.
+sops.strict = false
 idiomatic_version_file_enable_tools = []
 # A release must be this old before any machine installs it, so a compromised
 # one has time to be pulled. Exact pins above are unaffected once installed.

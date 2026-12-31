@@ -2,8 +2,8 @@
 
 The (public) config files I use on my machines.
 
-No raw credentials or passwords in this repo: it is public, and secrets live in
-the untracked mise env ("Tool management" below).
+No raw credentials or passwords in this repo: it is public, and API keys are
+encrypted in the private overlay ("Secrets" below).
 
 Most `bin/` scripts carry a header comment explaining their own mechanism. This
 file says where things live and which rules must not be broken; it does not
@@ -126,10 +126,18 @@ reads it from `origin`.
 `mise/config.toml` (-> `~/.config/mise/config.toml`) sets global tool versions,
 used when a project has no `mise.toml` of its own.
 
-`~/.config/mise/config.local.toml` is machine-local, untracked, and auto-merged;
-its `[env]` table is **the sole home for secrets** (`PUSHOVER_TOKEN`,
-`PUSHOVER_USER_KEY`, `REPLICATE_API_TOKEN`). The private overlay's mail scripts
-have their own backend (its `AGENTS.md`).
+`~/.config/mise/config.local.toml` is machine-local, untracked and auto-merged,
+for settings that aren't secret.
+
+### Secrets
+
+API keys are SOPS files in the overlay's `private/secrets/`, one per service.
+mise decrypts a file wherever a config lists it: the overlay's
+`mise/everywhere.toml` for the keys every shell gets (`PUSHOVER_*`,
+`REPLICATE_API_TOKEN` and other AI providers), a project's own `mise.toml` for
+the rest, and a few only with `MISE_ENV=<set>`. A machine with no overlay or no
+age key goes without them. The overlay's `AGENTS.md` says how to add, change or
+move a key; its mail scripts have their own backend.
 
 ### Package installation hierarchy
 
@@ -214,7 +222,8 @@ symlinks each skill into `~/.agents/skills` so Codex sees them too, and links
 prompt, model and permissions. Subscription profiles are `*-sub`, API-billed
 ones `*-api` (`agent-run/profiles.toml`'s comments say what each clears).
 `openrouter` reaches third-party endpoints through Claude Code's
-Anthropic-compatible surface; put its key in the untracked mise env.
+Anthropic-compatible surface, with the `OPENROUTER_API_KEY` that the project's
+`mise.toml` lists.
 
 A caller that passes no `--profile` (and no `AGENT_PROFILE`) gets the registry's
 `default`, which is the one line to change when the subscription provider
@@ -244,5 +253,5 @@ copy it.
   there on each machine, for repos without an `AGENTS.md`. There is no shared
   Codex profile: the `oy` alias just selects full-access mode.
 - **Antigravity CLI** --- `modelProvider` in `antigravity/settings.json` bills
-  `GEMINI_API_KEY` (untracked mise env) pay-as-you-go instead of signing in. The
-  `gy` alias just selects full-access mode.
+  `GEMINI_API_KEY` pay-as-you-go instead of signing in. The `gy` alias just
+  selects full-access mode.
