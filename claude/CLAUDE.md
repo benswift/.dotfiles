@@ -127,8 +127,8 @@ type my password and code (`--help` for the rest).
 `~/projects/comp4020` a `FLY_API_TOKEN` replaces it and reaches only the
 course's org.
 
-To show me a file, run `ms-rex FILE[:LINE]`: it opens mitos in a split beside
-your Rex pane.
+To show me a file, run `ms-rex FILE[:LINE]`, or `ms-rex FILE:20-35` to select
+those lines: it opens mitos in a split beside your Rex pane.
 
 Use ast-grep (`sg`) for structural code queries: a function, class or method
 definition, its callers, an import, a rename. The `ast-grep` skill carries the

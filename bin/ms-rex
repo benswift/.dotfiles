@@ -3,7 +3,7 @@
 # pane this runs in (REX_BLOCK), on whichever server that pane lives on. The
 # pane closes when mitos exits.
 #
-# Usage: ms-rex FILE[:LINE[:COL]]...
+# Usage: ms-rex FILE[:LINE[:COL]]...   (FILE:20-35 selects those lines)
 set -euo pipefail
 
 if [[ $# -eq 0 || "$1" == -h || "$1" == --help ]]; then
