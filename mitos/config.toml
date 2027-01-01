@@ -28,6 +28,52 @@ enable = true
 [editor.lsp.inlay-hints]
 enable = true
 
+# Prose, comments and docstrings in every language, and plain text. A word passes
+# if either dictionary has it: en_AU is LibreOffice's, and
+# scripts/software-dictionary.py builds the other. Most words with a capital that
+# neither has are names and acronyms, so those aren't checked, nor are words with
+# 's, which the dictionaries have only for some nouns.
+[editor.spelling]
+languages = ["en_AU", "software"]
+ignore-regexes = ["^\\p{Lu}", "['’]s$"]
+words = [
+  "agentic",
+  "ai",
+  "anu",
+  "astromotion",
+  "atproto",
+  "benswift",
+  "bg",
+  "bigram",
+  "bsky",
+  "cc'd",
+  "claude",
+  "convenor",
+  "embeddings",
+  "explainer",
+  "fmt",
+  "gh",
+  "io",
+  "js",
+  "livecoding",
+  "llms",
+  "maratus",
+  "md",
+  "mise",
+  "mitos",
+  "ok",
+  "os",
+  "playhead",
+  "px",
+  "py",
+  "reflow",
+  "ty",
+  "ui",
+  "uv",
+  "wordmark",
+  "yml",
+]
+
 [keys.normal]
 D = ["extend_to_line_end", "delete_selection"]
 

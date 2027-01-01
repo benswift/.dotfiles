@@ -39,13 +39,7 @@ def toml(path: Path) -> dict:
 LANGUAGES = toml(LANGUAGES_TOML).get("language", [])
 LANGUAGE_NAMES = [entry["name"] for entry in LANGUAGES]
 GRAMMAR_NAMES = [entry["name"] for entry in toml(LANGUAGES_TOML).get("grammar", [])]
-DICTIONARIES = sorted(
-    {
-        name
-        for entry in LANGUAGES
-        for name in entry.get("spelling", {}).get("languages", [])
-    }
-)
+DICTIONARIES = toml(CONFIG_TOML)["editor"]["spelling"]["languages"]
 # The queries for a grammar that this repo builds
 QUERIES = [
     path

@@ -249,13 +249,6 @@ file-types = ["eml", { glob = "neomutt-*" }]
 text-width = 72
 soft-wrap.enable = true
 
-# The dictionary is LibreOffice's. Most words with a capital that it doesn't have
-# are names and acronyms, so those aren't checked.
-[language.spelling]
-languages = ["en_AU"]
-words = ["agentic", "cc'd", "convenor", "ok", "pdf", "repo"]
-ignore-regexes = ["^\\p{Lu}"]
-
 # What you write in an email whose Format: is markdown. It's Markdown without the
 # folds, so that zC folds only the message below it.
 [[language]]
