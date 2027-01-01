@@ -244,14 +244,14 @@ formatter = { command = "fmt-buffer", args = [
   "%{file_path_absolute}",
 ] }
 
-[language-server.mutt-compose-lsp]
-command = "mutt-compose-lsp"
+[language-server.mail-lsp]
+command = "mail-lsp"
 
 # Email. Its queries here add Markdown in the body, and give a name, its address
 # and the quoted message their own colours.
 [[language]]
 name = "mail"
-language-servers = ["mutt-compose-lsp"]
+language-servers = ["mail-lsp"]
 file-types = ["eml", { glob = "neomutt-*" }]
 text-width = 72
 soft-wrap.enable = true
