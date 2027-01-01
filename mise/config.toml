@@ -17,7 +17,7 @@ yazi = "latest"
 zoxide = "latest"
 # The editor (`ms`). Pinned: Mitos renames commands and settings between
 # releases without keeping the old names, so read its changelog before bumping.
-"github:mitos-editor/mitos" = "0.3.0"
+"github:mitos-editor/mitos" = "0.4.0"
 # Antigravity CLI, Gemini CLI's successor.
 agy = "latest"
 codex = "latest"
