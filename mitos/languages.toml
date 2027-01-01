@@ -35,14 +35,6 @@ auto-format = true
 command = "expert"
 args = ["--stdio"]
 
-# harper-ls: grammar checker for prose (disabled by default---too noisy)
-# to enable, add "harper-ls" to language-servers below and uncomment:
-# [language-server.harper-ls]
-# command = "harper-ls"
-# args = ["--stdio"]
-# [language-server.harper-ls.config.harper-ls]
-# dialect = "Australian"
-
 # astromotion decks: formatted like any other MDX --- oxfmt-prose carries the
 # three guards that make a deck safe to reflow (see its header), including the
 # one that matters most here: two adjacent `{/* _class: … */}` / `{/* _id: … */}`
