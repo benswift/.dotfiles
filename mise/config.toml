@@ -54,6 +54,8 @@ ty = "latest"
 marksman = "latest"
 tinymist = "latest"
 tombi = "latest"
+# Not as a component of Rust, which a project that pins its own version would lack.
+rust-analyzer = "latest"
 # Misspellings in code, for mitos.
 "github:tekumara/typos-lsp" = "latest"
 "npm:yaml-language-server" = "latest"
