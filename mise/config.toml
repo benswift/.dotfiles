@@ -70,8 +70,8 @@ sops = "latest"
 # My own programs, pinned because "latest" would hold a release back for
 # minimum_release_age. The private overlay's mail commands run postie, and
 # claude-find-session runs hansard on weddle, where the logs are.
-"github:benswift/postie" = "0.3.0"
-"github:benswift/hansard" = { version = "0.1.0", os = ["linux"] }
+"github:benswift/postie" = "0.4.0"
+"github:benswift/hansard" = { version = "0.2.0", os = ["linux"] }
 # mergiraf's releases are on Codeberg, which mise's forgejo backend reads.
 "forgejo:mergiraf/mergiraf" = "latest"
 oxipng = "latest"
