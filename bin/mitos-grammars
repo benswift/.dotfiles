@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # mitos-grammars --- fetch and build the tree-sitter grammars that
-# mitos/languages.toml adds ([[grammar]] entries: cinch, extempore, muttrc). The
-# release mise installs already carries every bundled grammar.
+# mitos/languages.toml adds ([[grammar]] entries: cinch, extempore, mail,
+# muttrc). The release mise installs already carries every bundled grammar.
 #
 # `ms --grammar build` with no `use-grammars` key rebuilds all ~300, and the
 # copies it writes to ~/.local/share/mitos/runtime/grammars outrank the
