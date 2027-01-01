@@ -247,11 +247,12 @@ formatter = { command = "fmt-buffer", args = [
 [language-server.mutt-compose-lsp]
 command = "mutt-compose-lsp"
 
+# Email, in the grammar that mitos comes with. Its queries here add Markdown in
+# the body, and give a name, its address and the quoted message their own colours.
 [[language]]
-name = "mutt-compose"
-scope = "text.mutt-compose"
+name = "mail"
 language-servers = ["mutt-compose-lsp"]
-file-types = [{ glob = "neomutt-*" }]
+file-types = ["eml", { glob = "neomutt-*" }]
 text-width = 72
 soft-wrap.enable = true
 
@@ -307,10 +308,6 @@ source = { git = "https://github.com/benswift/cinch", rev = "005bee27cca5a639669
 [[grammar]]
 name = "extempore"
 source = { git = "https://github.com/extemporelang/tree-sitter-extempore", rev = "af565e480db6db194ef59751bd15ccc227d89aa8" }
-
-[[grammar]]
-name = "mutt-compose"
-source = { git = "https://github.com/benswift/tree-sitter-mutt-compose", rev = "c0558cc601b8407fe84907f230a7595fdece1836" }
 
 # The upstream 0.1.4 tag omits generated src/parser.c, which mitos requires;
 # this is the first main-branch commit after that release carrying it.
