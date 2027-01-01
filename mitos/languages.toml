@@ -247,14 +247,22 @@ formatter = { command = "fmt-buffer", args = [
 [language-server.mail-lsp]
 command = "mail-lsp"
 
-# Email. Its queries here add Markdown in the body, and give a name, its address
-# and the quoted message their own colours.
+# Email. Its queries here give a name, its address and the quoted or forwarded
+# message their own colours, and fold that message.
 [[language]]
 name = "mail"
 language-servers = ["mail-lsp"]
 file-types = ["eml", { glob = "neomutt-*" }]
 text-width = 72
 soft-wrap.enable = true
+
+# What you write in an email whose Format: is markdown. It's Markdown without the
+# folds, so that zC folds only the message below it.
+[[language]]
+name = "mail-body"
+scope = "source.markdown"
+grammar = "markdown"
+file-types = []
 
 [[language]]
 name = "muttrc"
@@ -310,10 +318,11 @@ name = "extempore"
 source = { git = "https://github.com/extemporelang/tree-sitter-extempore", rev = "af565e480db6db194ef59751bd15ccc227d89aa8" }
 
 # A fork of the one that mitos comes with, which has errors in some headers while
-# they're being typed, and where a quote comes below the signature.
+# they're being typed, and no node for the message that an email quotes or
+# forwards.
 [[grammar]]
 name = "mail"
-source = { git = "https://github.com/benswift/tree-sitter-mail", rev = "6366af2a0f39e76f1108bf6f66b7f01ac93b3fe5" }
+source = { git = "https://github.com/benswift/tree-sitter-mail", rev = "76678380ca3ae268a5a4720029c2c1976be1f8a9" }
 
 # The upstream 0.1.4 tag omits generated src/parser.c, which mitos requires;
 # this is the first main-branch commit after that release carrying it.

@@ -16,9 +16,12 @@
 ] @variable
 (email_address) @string
 
-; The signature, and the message that a reply quotes below it
-(body_signature_separator) @comment
-(body_signature) @comment
+; The signature, and the message that this one quotes or forwards
+[
+  (body_signature_separator)
+  (body_signature)
+  (quoted_message)
+] @comment
 
 (quote_marker) @punctuation.special
 (quote_contents) @markup.quote

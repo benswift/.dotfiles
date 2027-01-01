@@ -38,6 +38,35 @@ def toml(path: Path) -> dict:
 
 LANGUAGE_NAMES = [entry["name"] for entry in toml(LANGUAGES_TOML).get("language", [])]
 GRAMMAR_NAMES = [entry["name"] for entry in toml(LANGUAGES_TOML).get("grammar", [])]
+# The queries for a grammar that this repo builds
+QUERIES = [
+    path
+    for path in sorted((ROOT / "mitos" / "runtime" / "queries").glob("*/*.scm"))
+    if path.parent.name in GRAMMAR_NAMES
+]
+
+# A forward, as mail-compose opens it in the editor. `{form}` is its format.
+FORWARD = """\
+From: Ben <ben@example.com>
+To: Ann <ann@example.com>, bob@example.com
+Subject: Fwd: Rooms
+Format: {form}
+
+Hi Ann,
+
+- this is the *list*
+
+---------- Forwarded message ----------
+From: Bob <bob@example.com>
+
+- not *this* one
+
+--\x20
+Bob
+
+--\x20
+Ben
+"""
 
 
 def health(*args: str) -> str:
@@ -104,6 +133,64 @@ def test_custom_grammar_is_built(name: str) -> None:
         d for d in runtime_dirs() if (d / "grammars" / f"{name}.{DYLIB}").is_file()
     ]
     assert found, f"no {name}.{DYLIB} in any runtime directory --- run mitos-grammars"
+
+
+def captures(query: Path, source: Path) -> list[tuple[str, int, int]]:
+    """What a query captures in a file, with the first line of each and the one
+    after its last."""
+    name = query.parent.name
+    library = next(
+        file
+        for d in runtime_dirs()
+        if (file := d / "grammars" / f"{name}.{DYLIB}").is_file()
+    )
+    command = ["tree-sitter", "query", "--captures", "--lib-path", str(library)]
+    result = subprocess.run(
+        [*command, "--lang-name", name, str(query), str(source)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, f"{query} doesn't fit its grammar:\n{result.stderr}"
+    found = re.findall(
+        r"capture: +\d+ - (\S+), start: \((\d+), \d+\), end: \((\d+), \d+\)",
+        result.stdout,
+    )
+    return [(name, int(start), int(end)) for name, start, end in found]
+
+
+@pytest.mark.parametrize(
+    "query", QUERIES, ids=lambda path: f"{path.parent.name}/{path.stem}"
+)
+def test_query_fits_its_grammar(query: Path, tmp_path: Path) -> None:
+    """`ms --health` finds a query without checking it against the grammar."""
+    source = tmp_path / "empty"
+    source.touch()
+    captures(query, source)
+
+
+@pytest.mark.parametrize(
+    ("form", "query", "capture"),
+    [
+        ("markdown", "injections", "injection.content"),
+    ],
+)
+def test_mail_keeps_to_what_its_author_wrote(
+    form: str, query: str, capture: str, tmp_path: Path
+) -> None:
+    """Above the forwarded message, which folds down to the author's signature."""
+    source = tmp_path / "forward.eml"
+    source.write_text(FORWARD.format(form=form))
+    lines = FORWARD.splitlines()
+    first, below = (
+        lines.index("Hi Ann,"),
+        lines.index("-" * 10 + " Forwarded message " + "-" * 10),
+    )
+    queries = ROOT / "mitos" / "runtime" / "queries" / "mail"
+    own = [c for c in captures(queries / f"{query}.scm", source) if c[0] == capture]
+    assert (capture, first, below) in own
+    assert all(end <= below for _, _, end in own)
+    assert captures(queries / "folds.scm", source) == [("fold", below, len(lines) - 2)]
 
 
 @pytest.mark.parametrize("name", LANGUAGE_NAMES)
