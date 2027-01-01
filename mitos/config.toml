@@ -33,6 +33,9 @@ enable = true
 # scripts/software-dictionary.py builds the other. Most words with a capital that
 # neither has are names and acronyms, so those aren't checked, nor are words with
 # 's, which the dictionaries have only for some nouns.
+#
+# `words` is for general terms. A word added with Space a goes to the private
+# overlay (its manifest.toml says where), as it may be someone's name.
 [editor.spelling]
 languages = ["en_AU", "software"]
 ignore-regexes = ["^\\p{Lu}", "['’]s$"]

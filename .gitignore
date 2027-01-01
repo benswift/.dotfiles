@@ -25,5 +25,5 @@ claude-plugins/
 # for rg, fd and mitos, so it searches as part of this tree.
 /private/
 
-# Words that mitos is told to ignore forever
-/mitos/spelling/
+# Words that mitos is told to ignore forever. The private overlay links its own here.
+/mitos/spelling
