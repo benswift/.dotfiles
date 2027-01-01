@@ -8,7 +8,7 @@
 
 [[language]]
 name = "python"
-language-servers = ["ruff", "ty"]
+language-servers = ["ruff", "ty", "typos"]
 auto-format = true
 
 [language-server.ruff]
@@ -21,12 +21,12 @@ args = ["server"]
 
 [[language]]
 name = "elixir"
-language-servers = ["expert"]
+language-servers = ["expert", "typos"]
 auto-format = true
 
 [[language]]
 name = "heex"
-language-servers = ["expert"]
+language-servers = ["expert", "typos"]
 auto-format = true
 
 # --stdio is not the default: a bare `expert` prints its help and exits, which
@@ -34,6 +34,14 @@ auto-format = true
 [language-server.expert]
 command = "expert"
 args = ["--stdio"]
+
+# Misspelt names and strings in code, which mitos's own checker (config.toml)
+# leaves out. A language's list of servers replaces the one that mitos comes with,
+# so each list with typos repeats that. The locale stays at typos' default, as the
+# Australian one marks every American name.
+[language-server.typos]
+command = "typos-lsp"
+config.diagnosticSeverity = "Hint"
 
 # astromotion decks: formatted like any other MDX --- oxfmt-prose carries the
 # three guards that make a deck safe to reflow (see its header), including the
@@ -155,6 +163,7 @@ formatter = { command = "fmt-buffer", args = [
 # bash also covers sh and zsh files.
 [[language]]
 name = "bash"
+language-servers = ["bash-language-server", "typos"]
 auto-format = true
 formatter = { command = "fmt-buffer", args = [
   "--as",
@@ -164,6 +173,7 @@ formatter = { command = "fmt-buffer", args = [
 
 [[language]]
 name = "latex"
+language-servers = ["texlab", "typos"]
 auto-format = true
 formatter = { command = "fmt-buffer", args = [
   "--as",
@@ -173,6 +183,7 @@ formatter = { command = "fmt-buffer", args = [
 
 [[language]]
 name = "typst"
+language-servers = ["tinymist", "typos"]
 auto-format = true
 formatter = { command = "fmt-buffer", args = [
   "--as",
@@ -193,6 +204,7 @@ formatter = { command = "fmt-buffer", args = [
 # (bin/oxfmt-project's header says why).
 [[language]]
 name = "astro"
+language-servers = ["astro-ls", "typos"]
 auto-format = true
 formatter = { command = "fmt-buffer", args = [
   "--as",
@@ -202,6 +214,10 @@ formatter = { command = "fmt-buffer", args = [
 
 [[language]]
 name = "typescript"
+language-servers = [
+  { alternatives = ["tsc", "typescript-language-server", "vtsls"] },
+  "typos",
+]
 auto-format = true
 formatter = { command = "fmt-buffer", args = [
   "--as",
@@ -211,6 +227,10 @@ formatter = { command = "fmt-buffer", args = [
 
 [[language]]
 name = "tsx"
+language-servers = [
+  { alternatives = ["tsc", "typescript-language-server", "vtsls"] },
+  "typos",
+]
 auto-format = true
 formatter = { command = "fmt-buffer", args = [
   "--as",
@@ -220,6 +240,10 @@ formatter = { command = "fmt-buffer", args = [
 
 [[language]]
 name = "javascript"
+language-servers = [
+  { alternatives = ["tsc", "typescript-language-server", "vtsls"] },
+  "typos",
+]
 auto-format = true
 formatter = { command = "fmt-buffer", args = [
   "--as",
@@ -229,12 +253,52 @@ formatter = { command = "fmt-buffer", args = [
 
 [[language]]
 name = "jsx"
+language-servers = [
+  { alternatives = ["tsc", "typescript-language-server", "vtsls"] },
+  "typos",
+]
 auto-format = true
 formatter = { command = "fmt-buffer", args = [
   "--as",
   "jsx",
   "%{file_path_absolute}",
 ] }
+
+# Only here to add typos
+[[language]]
+name = "rust"
+language-servers = [
+  { alternatives = ["rust-analyzer", "rust-glancer"] },
+  "typos",
+]
+
+[[language]]
+name = "go"
+language-servers = ["gopls", "golangci-lint-lsp", "typos"]
+
+[[language]]
+name = "c"
+language-servers = ["clangd", "typos"]
+
+[[language]]
+name = "cpp"
+language-servers = ["clangd", "typos"]
+
+[[language]]
+name = "svelte"
+language-servers = ["svelteserver", "typos"]
+
+[[language]]
+name = "css"
+language-servers = ["vscode-css-language-server", "typos"]
+
+[[language]]
+name = "html"
+language-servers = [
+  { alternatives = ["vscode-html-language-server", "superhtml"] },
+  "emmet-language-server",
+  "typos",
+]
 
 [language-server.mail-lsp]
 command = "mail-lsp"
@@ -273,7 +337,7 @@ file-types = ["xtm"]
 comment-token = ";"
 block-comment-tokens = { start = "#|", end = "|#" }
 indent = { tab-width = 2, unit = "  " }
-language-servers = ["extempore"]
+language-servers = ["extempore", "typos"]
 formatter = { command = "fmt-buffer", args = [
   "--as",
   "extempore",
@@ -295,10 +359,10 @@ file-types = ["cinch"]
 comment-token = "--"
 block-comment-tokens = { start = "{-", end = "-}" }
 indent = { tab-width = 2, unit = "  " }
-language-servers = [{ name = "cinch", except-features = [
-  "diagnostics",
-  "document-symbols",
-] }]
+language-servers = [
+  { name = "cinch", except-features = ["diagnostics", "document-symbols"] },
+  "typos",
+]
 
 # A branch of the compiler's repo that parses the current syntax. The repo
 # doesn't carry src/parser.c, so bin/mitos-grammars generates it.

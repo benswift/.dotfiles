@@ -13,6 +13,7 @@ that was never built or a query directory that stopped being searched.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -40,6 +41,14 @@ LANGUAGES = toml(LANGUAGES_TOML).get("language", [])
 LANGUAGE_NAMES = [entry["name"] for entry in LANGUAGES]
 GRAMMAR_NAMES = [entry["name"] for entry in toml(LANGUAGES_TOML).get("grammar", [])]
 DICTIONARIES = toml(CONFIG_TOML)["editor"]["spelling"]["languages"]
+# Where typos joins the servers that the release has for a language
+JOINED = {
+    entry["name"]: servers
+    for entry in LANGUAGES
+    if "typos" in (servers := entry.get("language-servers", []))
+    # These have servers of Ben's own choice
+    and entry["name"] not in {"python", "elixir", "heex", "cinch", "extempore"}
+}
 # The queries for a grammar that this repo builds
 QUERIES = [
     path
@@ -71,10 +80,11 @@ Ben
 """
 
 
-def health(*args: str) -> str:
+def health(*args: str, config: Path | None = None) -> str:
     """`ms --health` output with the colour escapes stripped."""
+    env = os.environ | ({"MITOS_CONFIG_DIR": str(config)} if config else {})
     result = subprocess.run(
-        ["ms", "--health", *args], capture_output=True, text=True, check=False
+        ["ms", "--health", *args], capture_output=True, text=True, check=False, env=env
     )
     assert result.returncode == 0, f"ms --health {' '.join(args)}:\n{result.stderr}"
     return ANSI.sub("", result.stdout + result.stderr)
@@ -205,6 +215,23 @@ def test_dictionary_exists(name: str) -> None:
         if all((d / f"{name}.{ext}").is_file() for ext in ("aff", "dic"))
     ]
     assert found, f"no {name}.aff and {name}.dic in any runtime directory"
+
+
+@pytest.mark.parametrize("name", JOINED)
+def test_typos_joins_the_servers_of_the_release(name: str, tmp_path: Path) -> None:
+    """The list in languages.toml replaces the release's, which may change."""
+    release = health(name, config=tmp_path).partition("LSP capabilities")[0]
+    servers = re.findall(r"^  [✓✘] (\S+)", release, re.MULTILINE)
+    ours = [
+        server
+        for entry in JOINED[name]
+        for server in (entry["alternatives"] if isinstance(entry, dict) else [entry])
+    ]
+    assert ours == [*servers, "typos"]
+
+
+def test_typos_is_installed() -> None:
+    assert shutil.which("typos-lsp"), "typos-lsp is not on PATH --- run mise install"
 
 
 @pytest.mark.parametrize("name", LANGUAGE_NAMES)

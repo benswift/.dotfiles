@@ -54,6 +54,8 @@ ty = "latest"
 marksman = "latest"
 tinymist = "latest"
 tombi = "latest"
+# Misspellings in code, for mitos.
+"github:tekumara/typos-lsp" = "latest"
 "npm:yaml-language-server" = "latest"
 # JSON and CSS language servers (also ships HTML and ESLint ones).
 "npm:vscode-langservers-extracted" = "latest"
