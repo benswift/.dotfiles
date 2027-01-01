@@ -1,3 +1,6 @@
 # Re-include the gitignored private overlay for rg, fd and mitos's picker,
 # which give .ignore precedence over .gitignore (bin/dotfiles's header).
 !/private/
+
+# A word list matches almost any search
+/mitos/runtime/dictionaries/

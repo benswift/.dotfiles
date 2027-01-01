@@ -36,8 +36,16 @@ def toml(path: Path) -> dict:
         return tomllib.load(handle)
 
 
-LANGUAGE_NAMES = [entry["name"] for entry in toml(LANGUAGES_TOML).get("language", [])]
+LANGUAGES = toml(LANGUAGES_TOML).get("language", [])
+LANGUAGE_NAMES = [entry["name"] for entry in LANGUAGES]
 GRAMMAR_NAMES = [entry["name"] for entry in toml(LANGUAGES_TOML).get("grammar", [])]
+DICTIONARIES = sorted(
+    {
+        name
+        for entry in LANGUAGES
+        for name in entry.get("spelling", {}).get("languages", [])
+    }
+)
 # The queries for a grammar that this repo builds
 QUERIES = [
     path
@@ -173,6 +181,7 @@ def test_query_fits_its_grammar(query: Path, tmp_path: Path) -> None:
     ("form", "query", "capture"),
     [
         ("markdown", "injections", "injection.content"),
+        ("plain", "spellcheck", "spell"),
     ],
 )
 def test_mail_keeps_to_what_its_author_wrote(
@@ -191,6 +200,17 @@ def test_mail_keeps_to_what_its_author_wrote(
     assert (capture, first, below) in own
     assert all(end <= below for _, _, end in own)
     assert captures(queries / "folds.scm", source) == [("fold", below, len(lines) - 2)]
+
+
+@pytest.mark.parametrize("name", DICTIONARIES)
+def test_dictionary_exists(name: str) -> None:
+    places = [d / "dictionaries" / name for d in runtime_dirs()]
+    found = [
+        d
+        for d in places
+        if all((d / f"{name}.{ext}").is_file() for ext in ("aff", "dic"))
+    ]
+    assert found, f"no {name}.aff and {name}.dic in any runtime directory"
 
 
 @pytest.mark.parametrize("name", LANGUAGE_NAMES)
