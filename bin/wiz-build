@@ -23,8 +23,9 @@
 # A new binary replaces the installed one only once it has passed its repo's
 # tests and, for the engine, this repo's tests/test_*_wiz.py: oncall,
 # unit-oncall and launchd-run drive the wiz CLI, so a new engine has to pass
-# their suites too. A failure leaves the installed binary as it was. A Rex server
-# with wiz-tui as a plugin (rex/init.lua) then restarts the plugin.
+# their suites too. A failure leaves the installed binary as it was. What was
+# running the old one is then restarted: each systemd service that runs
+# `wiz serve`, and wiz-tui in a Rex server that has it as a plugin (rex/init.lua).
 #
 # Usage:
 #   wiz-build              build and install both at their mains (no-op if current)
@@ -150,8 +151,22 @@ run_suites() {
     done
 }
 
-# Rex keeps a plugin on the binary it started with, whatever replaces the file.
-# The plugin's blocks keep their cursor and marks.
+# A service keeps the binary it started with, whatever replaces the file. One
+# showing a vault's pages finishes what they have asked of it before it stops.
+restart_servers() {
+    command -v systemctl >/dev/null || return 0
+    local unit
+    for unit in $(systemctl --user list-units --type=service --state=running --plain --no-legend 2>/dev/null |
+        awk '{ print $1 }'); do
+        [[ "$(systemctl --user show -p ExecStart --value "$unit")" == *"=$BIN serve "* ]] || continue
+        info "Restarting $unit"
+        systemctl --user restart "$unit" ||
+            warn "couldn't restart $unit, so it still runs the old wiz"
+    done
+}
+
+# Rex keeps a plugin on its first binary too. The plugin's blocks keep their
+# cursor and marks.
 restart_rex_plugin() {
     command -v rex >/dev/null || return 0
     rex --autostart=false server status --json 2>/dev/null |
@@ -218,7 +233,10 @@ for name in wiz wiz-tui; do
         if build "$rev"; then
             report || status=1
             check_shadowing || true
-            [[ "$NAME" != wiz-tui ]] || restart_rex_plugin
+            case "$NAME" in
+            wiz) restart_servers ;;
+            wiz-tui) restart_rex_plugin ;;
+            esac
         else
             status=1
             # wiz-tui needs the engine it was written against.
